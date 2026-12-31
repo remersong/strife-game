@@ -1,5 +1,5 @@
 // Light on the ground: pools under lamps, headlights, and the ring that
-// spreads from the player to show how far they can reach.
+// around the player and every landmark they can reach.
 Shader "Strife/Glow"
 {
     SubShader
@@ -39,7 +39,7 @@ Shader "Strife/Glow"
                 float r = length(i.at);
                 #if _RING
                 float wave = frac(_Time.y * 0.28);
-                float line_ = smoothstep(0.955, 0.985, r) * (1 - smoothstep(0.985, 1, r)) * 0.45;
+                float line_ = smoothstep(0.84, 0.88, r) * (1 - smoothstep(0.94, 0.98, r)) * 0.4;
                 float pulse = smoothstep(wave - 0.16, wave, r) * step(r, wave) * (1 - wave) * 0.2;
                 return half4(half3(1, 0.95, 0.8) * (line_ + pulse) * (1 - _Horizon.w), 1);
                 #else

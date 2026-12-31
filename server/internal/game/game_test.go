@@ -69,6 +69,8 @@ func setup(t *testing.T, edit func(*rules.Config)) *fixture {
 	}
 	f.area, err = g.NewArea(ctx, "Test", "UTC", here, 2000, t0)
 	ok(t, err)
+	_, err = g.AddZone(ctx, f.area, square(here, .01))
+	ok(t, err)
 	f.city, err = g.AddSite(ctx, f.area, rules.City, "City", here)
 	ok(t, err)
 	f.block, err = g.AddSite(ctx, f.area, rules.Block, "Block", here)
@@ -85,6 +87,45 @@ func setup(t *testing.T, edit func(*rules.Config)) *fixture {
 		f.teams = append(f.teams, id, id)
 	}
 	return f
+}
+
+// square is a zone reaching so many degrees from its center.
+func square(c rules.LatLng, r float64) []rules.LatLng {
+	return []rules.LatLng{{Lat: c.Lat - r, Lng: c.Lng - r}, {Lat: c.Lat - r, Lng: c.Lng + r}, {Lat: c.Lat + r, Lng: c.Lng + r}, {Lat: c.Lat + r, Lng: c.Lng - r}}
+}
+
+func TestZones(t *testing.T) {
+	f := setup(t, nil)
+	next := rules.LatLng{Lat: here.Lat, Lng: here.Lng + .02} // shares a side with the first
+	_, err := f.AddSite(ctx, f.area, rules.City, "Nowhere", next)
+	if err == nil {
+		t.Fatal("a site outside every zone was accepted")
+	}
+	zone, err := f.AddZone(ctx, f.area, square(next, .01))
+	ok(t, err)
+	id, err := f.AddSite(ctx, f.area, rules.City, "East", next)
+	ok(t, err)
+	if s := f.site(f.view(0, here), id); s.Zone != zone {
+		t.Fatalf("site is in zone %d, want %d", s.Zone, zone)
+	}
+	if _, err := f.AddSite(ctx, f.area, rules.City, "Second city", next); err == nil {
+		t.Fatal("a zone got two cities")
+	}
+	if _, err := f.AddZone(ctx, f.area, square(here, .004)); err == nil {
+		t.Fatal("an overlapping zone was accepted")
+	}
+	corners := square(rules.LatLng{Lat: 10, Lng: 10}, .01)
+	corners[0], corners[1] = corners[1], corners[0]
+	if _, err := f.AddZone(ctx, f.area, corners); err == nil {
+		t.Fatal("a zone that crosses itself was accepted")
+	}
+}
+
+func TestTeamColorsDiffer(t *testing.T) {
+	f := setup(t, nil)
+	if a, b := f.login("red1").Color, f.login("blue1").Color; a == b {
+		t.Fatalf("both teams have color %d", a)
+	}
 }
 
 func (f *fixture) login(handle string) game.Account {

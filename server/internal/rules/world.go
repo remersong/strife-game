@@ -333,8 +333,7 @@ func (w *World) running(now time.Time) error {
 	if now.Before(w.start) || !now.Before(w.End()) {
 		return ErrNotRunning
 	}
-	if h := now.In(w.tz).Hour(); w.cfg.OpenHour != w.cfg.CloseHour &&
-		(h < w.cfg.OpenHour || h >= w.cfg.CloseHour) {
+	if !w.OpenAt(now) {
 		return ErrClosed
 	}
 	return nil
@@ -364,6 +363,12 @@ func (w *World) visit(now time.Time, pid PlayerID, pos LatLng, sid SiteID) (*pla
 	}
 	*s = w.at(*s, now)
 	return p, s, nil
+}
+
+// OpenAt reports whether the game is played at this hour.
+func (w *World) OpenAt(now time.Time) bool {
+	h := now.In(w.tz).Hour()
+	return w.cfg.OpenHour == w.cfg.CloseHour || h >= w.cfg.OpenHour && h < w.cfg.CloseHour
 }
 
 // DropCrate places a crate. It reports false when the zone is closed or full.

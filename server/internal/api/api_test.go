@@ -76,6 +76,11 @@ func TestPlayAcrossTwoServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const r = .01
+	if _, err := g.AddZone(ctx, area, []rules.LatLng{{Lat: spot.Lat - r, Lng: spot.Lng - r}, {Lat: spot.Lat - r, Lng: spot.Lng + r},
+		{Lat: spot.Lat + r, Lng: spot.Lng + r}, {Lat: spot.Lat + r, Lng: spot.Lng - r}}); err != nil {
+		t.Fatal(err)
+	}
 	block, err := g.AddSite(ctx, area, rules.Block, "Block", spot)
 	if err != nil {
 		t.Fatal(err)
@@ -141,5 +146,18 @@ func TestDevLoginIsOffByDefault(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 404 {
 		t.Fatalf("status %d, want 404", res.StatusCode)
+	}
+}
+
+func TestDevLoginNeedsItsKey(t *testing.T) {
+	h := (&Server{Dev: true, DevKey: "right"}).Handler()
+	for _, key := range []string{"", "wrong"} {
+		r := httptest.NewRequest("POST", "/v1/dev/login", strings.NewReader(`{"handle":"anyone"}`))
+		r.Header.Set("X-Strife-Key", key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Fatalf("key %q: status %d, want 401", key, w.Code)
+		}
 	}
 }

@@ -32,6 +32,7 @@ namespace Strife.Editor
             FileUtil.DeleteFileOrDirectory(Sample);
             FileUtil.CopyFileOrDirectory(package + "/Samples~/LocationBasedGame", Sample);
             WriteToken();
+            WriteServer();
             AssetDatabase.Refresh();
         }
 
@@ -46,8 +47,34 @@ namespace Strife.Editor
                 $"{{\"AccessToken\":\"{token}\",\"TelemetryEnabled\":false}}");
         }
 
+        /// Where the practice server is, and the key for signing in to it. Kept
+        /// out of git; see play.sh.
+        static void WriteServer()
+        {
+            const string key = "STRIFE_DEV_KEY=";
+            var secret = File.ReadLines("../.env").FirstOrDefault(l => l.StartsWith(key))?.Substring(key.Length).Trim();
+            if (secret == null) throw new Exception("STRIFE_DEV_KEY is missing from .env; run play.sh once");
+            var ask = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/sbin/scutil", "--get LocalHostName") { RedirectStandardOutput = true, UseShellExecute = false });
+            var host = ask.StandardOutput.ReadToEnd().Trim();
+            Directory.CreateDirectory("Assets/Resources/Local");
+            File.WriteAllText("Assets/Resources/Local/server.txt", $"http://{host}.local:8090\n{secret}\n");
+        }
+
+        /// Lets the app reach a server on the same Wi-Fi.
+        [UnityEditor.Callbacks.PostProcessBuild]
+        static void Permissions(BuildTarget target, string path)
+        {
+            if (target != BuildTarget.iOS) return;
+            var plist = new UnityEditor.iOS.Xcode.PlistDocument();
+            plist.ReadFromFile(path + "/Info.plist");
+            plist.root.SetString("NSLocalNetworkUsageDescription", "This practice version of Strife plays through a server on your Wi-Fi.");
+            plist.WriteToFile(path + "/Info.plist");
+        }
+
         public static void Setup()
         {
+            WriteServer();
+            AssetDatabase.Refresh();
             Settings();
             Scene();
             AssetDatabase.SaveAssets();
@@ -58,6 +85,7 @@ namespace Strife.Editor
             PlayerSettings.companyName = "Strife";
             PlayerSettings.productName = "Strife";
             PlayerSettings.enableFrameTimingStats = true;
+            PlayerSettings.insecureHttpOption = InsecureHttpOption.DevelopmentOnly; // the practice server has no certificate
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.iOS, "com.playstrife.app");
             PlayerSettings.iOS.targetOSVersionString = "16.0";
             PlayerSettings.iOS.locationUsageDescription = "Strife shows you on the map and lets you act at places you are near.";
@@ -163,7 +191,7 @@ namespace Strife.Editor
             var locations = Find("LocationModule").GetComponent<LocationProviderFactory>();
             var recenter = locations.GetComponent<ShiftMapForDistance>();
             var areaFile = AssetDatabase.LoadAssetAtPath<TextAsset>(Own + "/Resources/echo-park.json");
-            var area = JsonUtility.FromJson<AreaMap.Area>(areaFile.text);
+            var area = JsonUtility.FromJson<AreaMap.File>(areaFile.text);
             var start = area.sites.First(s => s.name == "Echo Park Lake");
             // Beside the landmark, inside its reach but not in its pillar.
             var at = FormattableString.Invariant($"{start.lat - .0003},{start.lng}");
@@ -214,84 +242,44 @@ namespace Strife.Editor
             cameraData.renderShadows = true;
             camera.clearFlags = CameraClearFlags.Skybox;
             RenderSettings.skybox = Paint("Sky", "Strife/Sky");
-            camera.gameObject.AddComponent<OrbitCamera>().Target = player;
-            recenter.TransformsToShift = recenter.TransformsToShift.Where(t => t != null && t.name != "CameraRoot").ToArray();
+            var orbit = camera.gameObject.AddComponent<OrbitCamera>();
+            // The location moves the player itself. Our Pawn does the walking, so the sample's walker goes.
+            UnityEngine.Object.DestroyImmediate(player.GetComponent<Mapbox.Examples.CharacterMovement>());
+            UnityEngine.Object.DestroyImmediate(player.GetComponent<Animator>());
+            locations.GetComponent<SnapTransformToLocationProvider>()._transform = player;
+            recenter.TransformsToShift = new[] { player };
             foreach (var name in new[] { "CameraRoot", "Plane", "Minimap", "Infobox1", "Loading screen", "MaxRange", "Quad (1)", "Sphere" })
                 UnityEngine.Object.DestroyImmediate(Find(name));
             Find("Attribution").SetActive(true); // required by Mapbox and OpenStreetMap
 
+            var bold = AssetDatabase.LoadAssetAtPath<Font>(Own + "/Fonts/Sansita-Bold.ttf");
+            var game = new GameObject("Game").AddComponent<Game>();
+            (game.Map, game.Location, game.Player, game.AreaName) = (map, locations, player, area.name);
+
             var ours = new GameObject("Area").AddComponent<AreaMap>();
-            ours.Map = map;
-            ours.Recenter = recenter;
-            ours.AreaFile = areaFile;
-            ours.PieceMaterial = pieces;
-            ours.Demo = true;
+            (ours.Map, ours.Recenter, ours.AreaFile, ours.PieceMaterial, ours.RingMaterial, ours.Font, ours.Game) = (map, recenter, areaFile, pieces, Paint("Ring", "Strife/Glow", "_RING"), bold, game);
 
             var pawn = new GameObject("Player").AddComponent<Pawn>();
-            pawn.Follow = player;
-            pawn.Material = pieces;
-            pawn.RingMaterial = Paint("Ring", "Strife/Glow", "_RING");
+            (pawn.Follow, pawn.Recenter, pawn.Material, pawn.RingMaterial) = (player, recenter, pieces, Paint("Ring", "Strife/Glow", "_RING"));
             foreach (var part in player.GetComponentsInChildren<Renderer>(true)) part.enabled = false;
+            (orbit.Target, orbit.Area, orbit.Game) = (pawn.transform, ours, game);
 
-            AddHud(map, locations, area.name);
-            EditorSceneManager.SaveScene(scene, ScenePath);
-            EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
-        }
-
-        static void AddHud(MapboxMapBehaviour map, LocationProviderFactory locations, string areaName)
-        {
             var canvas = new GameObject("HUD", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
             canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             var scaler = canvas.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(390, 844);
-            var safe = Child("Safe area", canvas.transform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-
-            var bar = Child("Status", safe, new Vector2(0, 1), Vector2.one, new Vector2(16, -52), new Vector2(-16, -12));
-            bar.gameObject.AddComponent<Image>().color = new Color(.08f, .09f, .11f, .85f);
-            var status = Label(bar, 15);
-
-            var button = Child("Switch", safe, Vector2.zero, new Vector2(1, 0), new Vector2(72, 40), new Vector2(-72, 90));
-            button.gameObject.AddComponent<Image>().color = new Color(.95f, .70f, .22f);
-            var label = Label(button, 17);
-            label.color = new Color(.08f, .09f, .11f);
-
-            var look = Child("Look", safe, Vector2.one, Vector2.one, new Vector2(-136, -96), new Vector2(-16, -60));
-            look.gameObject.AddComponent<Image>().color = new Color(.08f, .09f, .11f, .85f);
-
             var hud = canvas.AddComponent<Hud>();
-            hud.LookLabel = Label(look, 14);
-            hud.SwitchLook = look.gameObject.AddComponent<Button>();
-            hud.Map = map;
-            hud.Location = locations;
-            hud.AreaName = areaName;
-            hud.Safe = safe;
-            hud.Status = status;
-            hud.ButtonLabel = label;
-            hud.Switch = button.gameObject.AddComponent<Button>();
-        }
+            (hud.Game, hud.Pawn, hud.Bold, hud.Plain) = (game, pawn, bold, AssetDatabase.LoadAssetAtPath<Font>(Own + "/Fonts/Sansita-Regular.ttf"));
 
-        static RectTransform Child(string name, Transform parent, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)
-        {
-            var r = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
-            r.SetParent(parent, false);
-            (r.anchorMin, r.anchorMax, r.offsetMin, r.offsetMax) = (min, max, offsetMin, offsetMax);
-            return r;
-        }
-
-        static Text Label(RectTransform parent, int size)
-        {
-            var t = Child("Label", parent, Vector2.zero, Vector2.one, new Vector2(8, 0), new Vector2(-8, 0)).gameObject.AddComponent<Text>();
-            t.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            t.fontSize = size;
-            t.alignment = TextAnchor.MiddleCenter;
-            t.raycastTarget = false;
-            return t;
+            EditorSceneManager.SaveScene(scene, ScenePath);
+            EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
         }
 
         public static void Build()
         {
             WriteToken();
+            WriteServer();
             AssetDatabase.Refresh();
             foreach (var guid in AssetDatabase.FindAssets("t:Shader", new[] { Own }))
             {
@@ -312,7 +300,7 @@ namespace Strife.Editor
     public static class Preview
     {
         const string Key = "strife-preview";
-static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (210, 95, 12), (210, 268, 20.5f), (170, 215, 14.5f), (3200, 0, 11) };
+static readonly (float distance, float heading, float hour)[] Shots = { (150, 20, 15), (420, -30, 16.2f), (210, 95, 12), (210, 268, 20.5f), (170, 215, 14.5f), (3200, 0, 11) };
         static double next;
         static int shot;
 
@@ -321,6 +309,14 @@ static readonly (float distance, float heading, float hour)[] Shots = { (210, 20
             if (!SessionState.GetBool(Key, false)) return;
             EditorApplication.update += Tick;
             next = EditorApplication.timeSinceStartup + 25;
+        }
+
+        /// Plays a short game against the server on this Mac; see Rehearsal.
+        public static void Play()
+        {
+            EditorSceneManager.OpenScene("Assets/Strife/Game.unity");
+            SessionState.SetBool(Rehearsal.Key, true);
+            EditorApplication.EnterPlaymode();
         }
 
         public static void Run()

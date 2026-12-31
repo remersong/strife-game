@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -23,6 +24,8 @@ type Server struct {
 	Hub  *live.Hub
 	// Dev enables signing in as anyone. Never set it in production.
 	Dev bool
+	// DevKey, if set, must be sent to use the development sign-in.
+	DevKey string
 }
 
 // problems maps errors a player can cause to a status and a stable code.
@@ -98,6 +101,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	if s.Dev {
 		mux.HandleFunc("POST /v1/dev/login", func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Strife-Key")), []byte(s.DevKey)) != 1 {
+				fail(w, r, game.ErrSession)
+				return
+			}
 			var in struct {
 				Handle string `json:"handle"`
 			}

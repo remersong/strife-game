@@ -11,6 +11,7 @@ namespace Strife.World
 
         public static Camera Camera { get; private set; }
         public static float Distance { get; private set; }
+        public static Vector3 Center => center; // where the player is
         /// 0 at street level, 1 looking down on the whole board.
         public static float Overview { get; private set; }
 

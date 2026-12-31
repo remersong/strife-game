@@ -331,14 +331,6 @@ namespace Strife.World
             return b.ToMesh();
         }
 
-        public static Mesh Pawn(Color32 color)
-        {
-            var b = new MeshBuffer();
-            Lathe(b, color, 24, Vector3.zero, 0, (0, 0), (3.4f, 0), (3.4f, .8f), (2.6f, 1.4f), (1.5f, 3), (1.05f, 6.2f), (1.9f, 6.7f), (1.9f, 7.1f), (1, 7.4f));
-            Ball(b, new(0, 9.1f, 0), Vector3.one * 2.1f, color, 24, 14, 0, 0);
-            return b.ToMesh();
-        }
-
         /// A flag on a round stand. Cities get a taller one on a stone keep.
         public static Mesh Marker(bool city, Color32 color)
         {

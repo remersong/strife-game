@@ -85,8 +85,8 @@ type person struct {
 	seen *time.Time
 }
 
-func (p person) tooFast(to rules.LatLng, now time.Time) bool {
-	if p.seen == nil {
+func (g *Game) tooFast(p person, to rules.LatLng, now time.Time) bool {
+	if g.AllowTeleport || p.seen == nil {
 		return false
 	}
 	d := rules.Distance(rules.LatLng{Lat: *p.lat, Lng: *p.lng}, to)
@@ -180,10 +180,10 @@ func (g *Game) apply(ctx context.Context, tx pgx.Tx, people map[string]person, m
 	switch a.Kind {
 	case Claim:
 		err = tx.QueryRow(ctx, `
-			SELECT z.h3, z.area_id, s.id FROM crates c JOIN sites s ON s.id = c.site_id JOIN zones z ON z.h3 = s.zone
+			SELECT z.id, z.area_id, s.id FROM crates c JOIN sites s ON s.id = c.site_id JOIN zones z ON z.id = s.zone
 			WHERE c.id = $1`, a.Crate).Scan(&zone, &area, &crateSite)
 	case Collect, Deposit, Attack:
-		err = tx.QueryRow(ctx, `SELECT z.h3, z.area_id FROM sites s JOIN zones z ON z.h3 = s.zone WHERE s.id = $1`,
+		err = tx.QueryRow(ctx, `SELECT z.id, z.area_id FROM sites s JOIN zones z ON z.id = s.zone WHERE s.id = $1`,
 			a.Site).Scan(&zone, &area)
 	case Transfer:
 		// Carried troops belong to a round, so the hand-off needs an area too.
@@ -246,7 +246,7 @@ func (g *Game) apply(ctx context.Context, tx pgx.Tx, people map[string]person, m
 	if err != nil {
 		return fail(err)
 	}
-	if me.tooFast(pos, now) {
+	if g.tooFast(me, pos, now) {
 		return fail(ErrTooFast)
 	}
 	team := rules.TeamID(*me.team)

@@ -21,3 +21,6 @@
 # Copied from the Mapbox package by ProjectSetup
 /client/Assets/MapboxSample/
 /client/Assets/MapboxSample.meta
+# Address and key of the practice server, written by ProjectSetup
+/client/Assets/Resources/Local/
+/client/Assets/Resources/Local.meta

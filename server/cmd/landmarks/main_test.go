@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"strife/server/internal/rules"
@@ -81,5 +84,36 @@ func TestCheckRefusesBadEdits(t *testing.T) {
 	}
 	if check(area(city), []element{node(1, c.Lat, c.Lng)}, []element{path}) == nil {
 		t.Error("a site at a school was accepted")
+	}
+}
+
+func TestAdoptZones(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "zones.json")
+	square := func(west float64) string {
+		return fmt.Sprintf(`{"geometry":{"coordinates":[[[%g,0],[%g,0],[%g,1],[%g,1],[%g,0]]]}}`, west, west+1, west+1, west, west)
+	}
+	if err := os.WriteFile(path, []byte(`{"features":[`+square(0)+`,`+square(1)+`,`+square(2)+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := Area{Sites: []Site{
+		{Name: "Edge", City: true, Lat: .1, Lng: .1}, {Name: "Middle", City: true, Lat: .5, Lng: .5}, {Name: "Other", Lat: .6, Lng: .6},
+		{Name: "Alone", Lat: .5, Lng: 1.5},
+	}}
+	if err := a.adopt(path); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Zones) != 2 {
+		t.Fatalf("%d zones, want 2: the empty one is left out", len(a.Zones))
+	}
+	for i, want := range []bool{false, true, false, true} {
+		if a.Sites[i].City != want {
+			t.Errorf("%s: city %v, want %v", a.Sites[i].Name, a.Sites[i].City, want)
+		}
+	}
+	if z, err := a.zoneOf(rules.LatLng{Lat: .5, Lng: 1.5}); err != nil || z != "2" {
+		t.Errorf("Alone is in zone %q (%v), want 2", z, err)
+	}
+	if _, err := a.zoneOf(rules.LatLng{Lat: 5, Lng: 5}); err == nil {
+		t.Error("a spot outside every zone was accepted")
 	}
 }

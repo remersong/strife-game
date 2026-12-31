@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -12,49 +13,51 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	h3 "github.com/uber/h3-go/v4"
 
 	"strife/server/internal/rules"
 )
 
 const (
-	viewRings = 2   // zones shown around the center, in rings
-	maxCrates = 100 // per zone, for rule sets with no limit of their own
+	viewMeters = 3000 // zones this close to the center are shown
+	maxCrates  = 100  // per zone, for rule sets with no limit of their own
 )
 
 // AreaView is everything a player may know about nearby zones in one area.
 type AreaView struct {
-	ID       int64             `json:"id"`
-	Name     string            `json:"name"`
-	Open     bool              `json:"open"`
-	Round    int               `json:"round"`
-	StartsAt time.Time         `json:"starts_at"`
-	EndsAt   time.Time         `json:"ends_at"`
-	Carrying int               `json:"carrying"`
-	Zones    []ZoneView        `json:"zones"`
-	Sites    []SiteView        `json:"sites"`
-	Crates   []CrateView       `json:"crates"`
-	Teams    map[string]string `json:"teams"` // names of teams that own something here
+	ID       int64       `json:"id"`
+	Name     string      `json:"name"`
+	Open     bool        `json:"open"`   // whether play is switched on here
+	Closed   bool        `json:"closed"` // shut for the night
+	Round    int         `json:"round"`
+	StartsAt time.Time   `json:"starts_at"`
+	EndsAt   time.Time   `json:"ends_at"`
+	Reach    float64     `json:"reach"` // meters
+	Carrying int         `json:"carrying"`
+	Sites    []SiteView  `json:"sites"`
+	Crates   []CrateView `json:"crates"`
+	Teams    []TeamView  `json:"teams"` // teams that own something here
 }
 
-type ZoneView struct {
-	ID       string       `json:"id"`       // H3 index
-	Boundary [][2]float64 `json:"boundary"` // latitude, longitude
+type TeamView struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color int    `json:"color"`
 }
 
 type SiteView struct {
 	ID     int64   `json:"id"`
-	Zone   string  `json:"zone"`
+	Zone   int64   `json:"zone"`
 	City   bool    `json:"city"`
 	Name   string  `json:"name"`
 	Lat    float64 `json:"lat"`
 	Lng    float64 `json:"lng"`
 	Owner  string  `json:"owner,omitempty"`
-	Troops *int    `json:"troops"` // null when too far away to see
+	Troops *int    `json:"troops,omitempty"` // left out when too far away to see
 }
 
 type CrateView struct {
 	ID      int64   `json:"id"`
+	Site    int64   `json:"site"` // the landmark it lies at
 	Lat     float64 `json:"lat"`
 	Lng     float64 `json:"lng"`
 	Left    int     `json:"left"` // claims remaining
@@ -67,21 +70,8 @@ func (g *Game) Map(ctx context.Context, account string, pos, center rules.LatLng
 	if !validPos(pos) || !validPos(center) {
 		return nil, ErrPosition
 	}
-	cell, err := cellAt(center)
-	if err != nil {
-		return nil, ErrPosition
-	}
-	disk, err := cell.GridDisk(viewRings)
-	if err != nil {
-		return nil, err
-	}
-	cells := make([]int64, len(disk))
-	for i, c := range disk {
-		cells[i] = int64(c)
-	}
-
 	var me person
-	err = g.tx(ctx, func(tx pgx.Tx) error {
+	err := g.tx(ctx, func(tx pgx.Tx) error {
 		people, err := lockPeople(ctx, tx, account)
 		if err != nil {
 			return err
@@ -94,7 +84,7 @@ func (g *Game) Map(ctx context.Context, account string, pos, center rules.LatLng
 		if err != nil {
 			return err
 		}
-		if me.tooFast(pos, now) {
+		if g.tooFast(me, pos, now) {
 			return ErrTooFast
 		}
 		return see(ctx, tx, account, pos, now)
@@ -104,8 +94,8 @@ func (g *Game) Map(ctx context.Context, account string, pos, center rules.LatLng
 	}
 
 	rows, err := g.db.Query(ctx, `
-		SELECT a.id, a.name, array_agg(z.h3 ORDER BY z.h3) FROM zones z JOIN areas a ON a.id = z.area_id
-		WHERE z.h3 = ANY($1) GROUP BY a.id ORDER BY a.id`, cells)
+		SELECT a.id, a.name, array_agg(z.id ORDER BY z.id) FROM zones z JOIN areas a ON a.id = z.area_id
+		WHERE ST_DWithin(z.boundary, ST_MakePoint($1, $2)::geography, $3) GROUP BY a.id ORDER BY a.id`, center.Lng, center.Lat, viewMeters)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +131,8 @@ func (g *Game) viewArea(ctx context.Context, tx pgx.Tx, v *AreaView, zones []int
 		return err
 	}
 	v.Open, v.Round, v.StartsAt, v.EndsAt = r.open, r.Number, r.Start, r.End
-	v.Zones, v.Sites, v.Crates, v.Teams = []ZoneView{}, []SiteView{}, []CrateView{}, map[string]string{}
+	v.Sites, v.Crates, v.Reach = []SiteView{}, []CrateView{}, r.cfg.ReachMeters
+	teams := map[string]TeamView{}
 	if err := g.dropCrates(ctx, tx, r, zones, now); err != nil {
 		return err
 	}
@@ -153,16 +144,8 @@ func (g *Game) viewArea(ctx context.Context, tx pgx.Tx, v *AreaView, zones []int
 		if err := w.AddZone(zoneID(z), r.open); err != nil {
 			return err
 		}
-		boundary, err := h3.Cell(z).Boundary()
-		if err != nil {
-			return err
-		}
-		zv := ZoneView{ID: h3.Cell(z).String()}
-		for _, p := range boundary {
-			zv.Boundary = append(zv.Boundary, [2]float64{p.Lat, p.Lng})
-		}
-		v.Zones = append(v.Zones, zv)
 	}
+	v.Closed = !w.OpenAt(now)
 	names, err := loadSites(ctx, tx, w, r, `s.zone = ANY($5)`, zones)
 	if err != nil {
 		return err
@@ -173,7 +156,7 @@ func (g *Game) viewArea(ctx context.Context, tx pgx.Tx, v *AreaView, zones []int
 	}
 	for _, s := range w.Sites(now) {
 		if s.Owner != "" {
-			v.Teams[string(s.Owner)] = ""
+			teams[string(s.Owner)] = TeamView{}
 		}
 	}
 	// A player without a team sees what any rival would.
@@ -192,42 +175,44 @@ func (g *Game) viewArea(ctx context.Context, tx pgx.Tx, v *AreaView, zones []int
 	for _, s := range seen {
 		id, _ := strconv.ParseInt(string(s.ID), 10, 64)
 		z, _ := strconv.ParseInt(string(s.Zone), 10, 64)
-		sv := SiteView{ID: id, Zone: h3.Cell(z).String(), City: s.Kind == rules.City, Name: names[id],
+		sv := SiteView{ID: id, Zone: z, City: s.Kind == rules.City, Name: names[id],
 			Lat: s.Loc.Lat, Lng: s.Loc.Lng, Owner: string(s.Owner)}
 		if s.Known {
 			sv.Troops = &s.Troops
 		}
 		v.Sites = append(v.Sites, sv)
 	}
-	if err := teamNames(ctx, tx, v.Teams); err != nil {
+	if err := teamViews(ctx, tx, teams); err != nil {
 		return err
 	}
+	v.Teams = slices.SortedFunc(maps.Values(teams), func(a, b TeamView) int { return cmp.Compare(a.ID, b.ID) })
 	rows, err := tx.Query(ctx, `
-		SELECT c.id, ST_Y(s.loc::geometry), ST_X(s.loc::geometry), $3 - cardinality(c.claimed_by), $4::uuid = ANY(c.claimed_by)
+		SELECT c.id, s.id, ST_Y(s.loc::geometry), ST_X(s.loc::geometry), $3 - cardinality(c.claimed_by), $4::uuid = ANY(c.claimed_by)
 		FROM crates c JOIN sites s ON s.id = c.site_id
 		WHERE c.round_id = $1 AND s.zone = ANY($2) AND NOT c.done ORDER BY c.id`, r.ID, zones, r.cfg.CrateClaims, me.id)
 	if err != nil {
 		return err
 	}
 	var c CrateView
-	_, err = pgx.ForEachRow(rows, []any{&c.ID, &c.Lat, &c.Lng, &c.Left, &c.Claimed}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&c.ID, &c.Site, &c.Lat, &c.Lng, &c.Left, &c.Claimed}, func() error {
 		v.Crates = append(v.Crates, c)
 		return nil
 	})
 	return err
 }
 
-func teamNames(ctx context.Context, tx pgx.Tx, teams map[string]string) error {
+// teamViews fills in the teams whose IDs are in the map.
+func teamViews(ctx context.Context, tx pgx.Tx, teams map[string]TeamView) error {
 	ids := make([]string, 0, len(teams))
 	for id := range teams {
 		ids = append(ids, id)
 	}
-	rows, err := tx.Query(ctx, `SELECT id::text, name FROM teams WHERE id = ANY($1::uuid[])`, ids)
+	rows, err := tx.Query(ctx, `SELECT id::text, name, color FROM teams WHERE id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return err
 	}
-	var id, name string
-	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error { teams[id] = name; return nil })
+	var t TeamView
+	_, err = pgx.ForEachRow(rows, []any{&t.ID, &t.Name, &t.Color}, func() error { teams[t.ID] = t; return nil })
 	return err
 }
 
@@ -312,6 +297,7 @@ func (g *Game) dropCrates(ctx context.Context, tx pgx.Tx, r round, zones []int64
 type Score struct {
 	Team   string  `json:"team"`
 	Name   string  `json:"name"`
+	Color  int     `json:"color"`
 	Points float64 `json:"points"`
 	Cities int     `json:"cities"`
 }
@@ -355,7 +341,7 @@ func (g *Game) Scores(ctx context.Context, area int64, number int) (int, []Score
 		}); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT h3 FROM zones WHERE area_id = $1`, area)
+		rows, err = tx.Query(ctx, `SELECT id FROM zones WHERE area_id = $1`, area)
 		if err != nil {
 			return err
 		}
@@ -363,19 +349,19 @@ func (g *Game) Scores(ctx context.Context, area int64, number int) (int, []Score
 		if _, err := pgx.ForEachRow(rows, []any{&zone}, func() error { return w.AddZone(zoneID(zone), r.open) }); err != nil {
 			return err
 		}
-		if _, err := loadSites(ctx, tx, w, r, `s.kind = 1 AND s.zone IN (SELECT h3 FROM zones WHERE area_id = $5)`, area); err != nil {
+		if _, err := loadSites(ctx, tx, w, r, `s.kind = 1 AND s.zone IN (SELECT id FROM zones WHERE area_id = $5)`, area); err != nil {
 			return err
 		}
-		names, cities := map[string]string{}, w.Cities()
+		teams, cities := map[string]TeamView{}, w.Cities()
 		scores := w.Scores(now)
 		for t := range scores {
-			names[string(t)] = ""
+			teams[string(t)] = TeamView{}
 		}
-		if err := teamNames(ctx, tx, names); err != nil {
+		if err := teamViews(ctx, tx, teams); err != nil {
 			return err
 		}
 		for t, p := range scores {
-			out = append(out, Score{string(t), names[string(t)], math.Round(p*100) / 100, cities[t]})
+			out = append(out, Score{string(t), teams[string(t)].Name, teams[string(t)].Color, math.Round(p*100) / 100, cities[t]})
 		}
 		return nil
 	})

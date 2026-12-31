@@ -8,6 +8,7 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"html/template"
@@ -19,12 +20,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	h3 "github.com/uber/h3-go/v4"
 
-	"strife/server/internal/game"
 	"strife/server/internal/rules"
 )
 
@@ -92,7 +93,135 @@ type Area struct {
 	Meters   float64 `json:"meters"`
 	Reviewed bool    `json:"reviewed"`
 	Source   string  `json:"source"`
+	Zones    []Zone  `json:"zones,omitempty"` // from cmd/zones; until then sites are grouped by hexagon
 	Sites    []Site  `json:"sites"`
+}
+
+// Zone is a street zone. Its boundary is "lat,lng lat,lng ..." without the
+// closing point, which keeps the file short enough to read.
+type Zone struct {
+	ID       string `json:"id"`
+	Boundary string `json:"boundary"`
+}
+
+func (z Zone) corners() ([]point, error) {
+	var out []point
+	for _, c := range strings.Fields(z.Boundary) {
+		var p point
+		if _, err := fmt.Sscanf(c, "%g,%g", &p.Lat, &p.Lon); err != nil {
+			return nil, fmt.Errorf("zone %s: bad corner %q", z.ID, c)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func inside(ring []point, p rules.LatLng) bool {
+	in := false
+	for i, a := range ring {
+		b := ring[(i+1)%len(ring)]
+		if (a.Lat > p.Lat) != (b.Lat > p.Lat) && p.Lng < (b.Lon-a.Lon)*(p.Lat-a.Lat)/(b.Lat-a.Lat)+a.Lon {
+			in = !in
+		}
+	}
+	return in
+}
+
+// hexagons is the H3 grid size that spreads out landmarks before an area has
+// zones of its own, about 0.7 km² each.
+const hexagons = 8
+
+func hexagon(p rules.LatLng) (string, error) {
+	c, err := h3.LatLngToCell(h3.NewLatLng(p.Lat, p.Lng), hexagons)
+	return c.String(), err
+}
+
+// zoneOf finds the zone a spot is in.
+func (a Area) zoneOf(p rules.LatLng) (string, error) {
+	if len(a.Zones) == 0 {
+		return hexagon(p)
+	}
+	for _, z := range a.Zones {
+		ring, err := z.corners()
+		if err != nil {
+			return "", err
+		}
+		if inside(ring, p) {
+			return z.ID, nil
+		}
+	}
+	return "", errors.New("outside every zone")
+}
+
+// outline returns a zone's corners.
+func (a Area) outline(id string) ([]point, error) {
+	for _, z := range a.Zones {
+		if z.ID == id {
+			return z.corners()
+		}
+	}
+	b, err := h3.CellFromString(id).Boundary()
+	var out []point
+	for _, p := range b {
+		out = append(out, point{p.Lat, p.Lng})
+	}
+	return out, err
+}
+
+// adopt gives the area the street zones that contain its landmarks, and each
+// zone one city: the one already chosen that is closest to its other landmarks.
+func (a *Area) adopt(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var file struct {
+		Features []struct {
+			Geometry struct{ Coordinates [][][2]float64 }
+		}
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return err
+	}
+	a.Zones = nil
+	for _, f := range file.Features {
+		var ring []point
+		var text []string
+		corners := f.Geometry.Coordinates[0]
+		for _, c := range corners[:len(corners)-1] {
+			ring = append(ring, point{c[1], c[0]})
+			text = append(text, fmt.Sprintf("%.6f,%.6f", c[1], c[0]))
+		}
+		var in []*Site
+		for i := range a.Sites {
+			if inside(ring, rules.LatLng{Lat: a.Sites[i].Lat, Lng: a.Sites[i].Lng}) {
+				in = append(in, &a.Sites[i])
+			}
+		}
+		if len(in) == 0 {
+			continue
+		}
+		a.Zones = append(a.Zones, Zone{ID: strconv.Itoa(len(a.Zones) + 1), Boundary: strings.Join(text, " ")})
+		middle := func(s *Site) (sum float64) {
+			for _, o := range in {
+				sum += rules.Distance(rules.LatLng{Lat: s.Lat, Lng: s.Lng}, rules.LatLng{Lat: o.Lat, Lng: o.Lng})
+			}
+			return sum
+		}
+		city := slices.MinFunc(in, func(x, y *Site) int {
+			if x.City != y.City {
+				if x.City {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(middle(x), middle(y))
+		})
+		for _, s := range in {
+			s.City = s == city
+		}
+	}
+	return nil
 }
 
 type Site struct {
@@ -250,11 +379,10 @@ func check(a *Area, schools, paths []element) error {
 				return fmt.Errorf("%s: only %.0f m from %s", s.Name, d, o.Name)
 			}
 		}
-		cell, err := h3.LatLngToCell(h3.NewLatLng(s.Lat, s.Lng), game.ZoneResolution)
-		if err != nil {
-			return err
+		var err error
+		if s.Zone, err = a.zoneOf(rules.LatLng{Lat: s.Lat, Lng: s.Lng}); err != nil {
+			return fmt.Errorf("%s: %w", s.Name, err)
 		}
-		s.Zone = cell.String()
 		if s.City {
 			if cities[s.Zone] != "" {
 				return fmt.Errorf("%s: zone %s already has a city, %s", s.Name, s.Zone, cities[s.Zone])
@@ -296,13 +424,10 @@ func export(path string, a Area) error {
 		if i > 0 && a.Sites[i-1].Zone == s.Zone {
 			continue
 		}
-		b, err := h3.CellFromString(s.Zone).Boundary()
-		if err != nil {
-			return err
-		}
 		z := zone{ID: s.Zone}
-		for _, p := range b {
-			z.Points = append(z.Points, point{p.Lat, p.Lng})
+		var err error
+		if z.Points, err = a.outline(s.Zone); err != nil {
+			return err
 		}
 		out.Zones = append(out.Zones, z)
 	}
@@ -313,7 +438,7 @@ func export(path string, a Area) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-func edit(path, page, client, env string) error {
+func edit(path, zones, page, client, env string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -321,6 +446,11 @@ func edit(path, page, client, env string) error {
 	var a Area
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
+	}
+	if zones != "" {
+		if err := a.adopt(zones); err != nil {
+			return err
+		}
 	}
 	_, schools, paths, err := fetch(rules.LatLng{Lat: a.Lat, Lng: a.Lng}, a.Meters)
 	if err != nil {
@@ -389,12 +519,12 @@ func draft(center rules.LatLng, meters float64, places, schools, paths []element
 			dropped["too close to a school"]++
 			continue
 		}
-		cell, err := h3.LatLngToCell(h3.NewLatLng(loc.Lat, loc.Lng), game.ZoneResolution)
+		zone, err := hexagon(loc)
 		if err != nil {
 			return nil, nil, err
 		}
 		found = append(found, Site{Name: title(e.Tags["name"], kind), Kind: kind, Lat: math.Round(loc.Lat*1e6) / 1e6, Lng: math.Round(loc.Lng*1e6) / 1e6,
-			Zone: cell.String(), OSM: fmt.Sprintf("%s/%d", e.Type, e.ID), score: score})
+			Zone: zone, OSM: fmt.Sprintf("%s/%d", e.Type, e.ID), score: score})
 	}
 	slices.SortFunc(found, func(a, b Site) int {
 		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.Name, b.Name), cmp.Compare(a.OSM, b.OSM))
@@ -440,12 +570,12 @@ func review(path string, a Area, token string) error {
 		if zones[s.Zone] != nil {
 			continue
 		}
-		b, err := h3.CellFromString(s.Zone).Boundary()
+		b, err := a.outline(s.Zone)
 		if err != nil {
 			return err
 		}
 		for _, p := range append(b, b[0]) {
-			zones[s.Zone] = append(zones[s.Zone], [2]float64{p.Lng, p.Lat})
+			zones[s.Zone] = append(zones[s.Zone], [2]float64{p.Lon, p.Lat})
 		}
 	}
 	page, err := template.New("review").Parse(reviewPage)
@@ -485,9 +615,10 @@ func main() {
 	env := flag.String("env", "../.env", "file holding MAPBOX_PUBLIC_TOKEN")
 	client := flag.String("client", "", "with -edit, also write the area for the game client")
 	change := flag.String("edit", "", "check a hand-edited area file instead of drafting one")
+	zones := flag.String("zones", "", "with -edit, a file from cmd/zones whose zones the area should use")
 	flag.Parse()
 	if *change != "" {
-		if err := edit(*change, *page, *client, *env); err != nil {
+		if err := edit(*change, *zones, *page, *client, *env); err != nil {
 			log.Fatal(err)
 		}
 		return

@@ -116,6 +116,93 @@ namespace Strife.World
             return b.ToMesh();
         }
 
+        /// The player: a small wooden traveler, a little shorter than a house.
+        public static Mesh PuppetBody(Color32 coat)
+        {
+            var b = new MeshBuffer();
+            Color32 dark = new(84, 58, 44, 255), skin = new(232, 186, 138, 255), trim = Color32.Lerp(coat, Cream, .75f);
+            // A flared coat with a pale hem and collar.
+            Lathe(b, coat, 14, Vector3.zero, 0, (0, 1.5f), (1.2f, 1.5f), (1.25f, 1.75f), (.95f, 2.8f), (.72f, 3.7f), (.4f, 3.95f), (0, 3.95f));
+            Lathe(b, trim, 14, Vector3.zero, 0, (1.2f, 1.42f), (1.32f, 1.5f), (1.31f, 1.72f), (1.2f, 1.8f));
+            Lathe(b, trim, 12, Vector3.zero, 0, (.5f, 3.7f), (.72f, 3.8f), (.66f, 4), (.3f, 4.1f));
+            foreach (var y in new[] { 2.3f, 2.85f, 3.35f }) Ball(b, new(0, y, 1.16f - (y - 1.75f) * .23f), Vector3.one * .12f, Brass, 7, 5, 0, 0);
+            // Head, with a turned peg for a nose.
+            Ball(b, new(0, 4.75f, 0), new(.84f, .86f, .84f), skin, 18, 12, 0, 0);
+            Ball(b, new(0, 4.7f, .98f), new(.12f, .12f, .36f), new(214, 142, 98, 255), 8, 6, 0, 0);
+            foreach (var x in new[] { -.3f, .3f })
+            {
+                Ball(b, new(x, 4.92f, .77f), new(.1f, .14f, .07f), dark, 7, 6, 0, 0);
+                Ball(b, new(x * 1.7f, 4.58f, .66f), new(.14f, .1f, .06f), new(226, 128, 104, 255), 7, 5, 0, 0);
+            }
+            // A short felt hat in the team's color, with a feather in its band.
+            Lathe(b, coat, 16, Vector3.zero, 0, (0, 5.16f), (1.02f, 5.26f), (1.04f, 5.36f), (.78f, 5.34f));
+            Lathe(b, trim, 14, Vector3.zero, 0, (.8f, 5.3f), (.77f, 5.54f), (.7f, 5.56f));
+            Lathe(b, coat, 14, Vector3.zero, 0, (.75f, 5.5f), (.66f, 5.9f), (.42f, 6.12f), (0, 6.16f));
+            for (var i = 0; i < 4; i++) Ball(b, new(.8f + i * .07f, 5.6f + i * .24f, -.1f - i * .13f), new(.07f, .2f, .15f - i * .02f), Cream, 7, 5, 0, 0);
+            // A bedroll and pack on the back.
+            Ball(b, new(0, 2.85f, -1.02f), new(.66f, .72f, .42f), Maple, 10, 8, 0, 0);
+            Ball(b, new(0, 3.65f, -.92f), new(.8f, .27f, .27f), Cream, 10, 6, 0, 0);
+            return b.ToMesh();
+        }
+
+        /// Hangs from the hip.
+        public static Mesh PuppetLeg()
+        {
+            var b = new MeshBuffer();
+            Lathe(b, Maple, 8, Vector3.zero, 0, (0, -1.6f), (.2f, -1.6f), (.24f, 0), (0, .1f));
+            Ball(b, new(0, -1.62f, .16f), new(.34f, .28f, .56f), new(96, 64, 46, 255), 9, 7, 0, 0);
+            return b.ToMesh();
+        }
+
+        /// Hangs from the shoulder.
+        public static Mesh PuppetArm(Color32 coat)
+        {
+            var b = new MeshBuffer();
+            Lathe(b, coat, 8, Vector3.zero, 0, (0, -1.25f), (.3f, -1.25f), (.22f, 0), (0, .15f));
+            Ball(b, new(0, -1.4f, 0), Vector3.one * .23f, new(232, 186, 138, 255), 8, 6, 0, 0);
+            return b.ToMesh();
+        }
+
+        /// A slatted box with brass corners, its lid ajar on a warm light.
+        public static Mesh Crate()
+        {
+            var b = new MeshBuffer();
+            void Box(Color32 color, Vector3 middle, Vector3 half, float light = 0, float tilt = 0)
+            {
+                var turn = Quaternion.Euler(tilt, 0, 0);
+                foreach (var face in new[] { Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back })
+                {
+                    var side = Mathf.Abs(face.y) > .5f ? Vector3.right : Vector3.up;
+                    var other = Vector3.Cross(face, side);
+                    Vector3 At(float s, float t) => middle + turn * Vector3.Scale(face + side * s + other * t, half);
+                    var n = turn * face;
+                    var at = new[] { At(-1, -1), At(1, -1), At(1, 1), At(-1, 1) };
+                    var round = new Vector3[4];
+                    for (var i = 0; i < 4; i++) round[i] = (n * 2 + (at[i] - middle).normalized).normalized;
+                    Facet(b, color, (rim, _) => new(0, rim, light, 0), .14f, at, round);
+                }
+            }
+            Color32 slat = new(222, 160, 96, 255), dark = new(176, 112, 66, 255);
+            const float w = 3, d = 2.3f;
+            for (var i = 0; i < 3; i++)
+            {
+                var y = .75f + i * 1.3f;
+                foreach (var s in new[] { -1, 1 })
+                {
+                    Box(slat, new(0, y, s * d), new(w, .55f, .18f));
+                    Box(slat, new(s * w, y, 0), new(.18f, .55f, d));
+                }
+            }
+            foreach (var x in new[] { -1, 1 })
+            foreach (var z in new[] { -1, 1 })
+                Box(Brass, new(x * w, 2.05f, z * d), new(.42f, 2.1f, .42f));
+            Box(dark, new(0, .3f, 0), new(w, .2f, d));
+            Box(new(255, 214, 130, 255), new(0, 3.3f, 0), new(w - .3f, .1f, d - .3f), 1);
+            Box(slat, new(0, 5, -.5f), new(w + .35f, .3f, d + .35f), 0, -17);
+            Box(Brass, new(0, 5.35f, -.4f), new(.5f, .12f, d + .4f), 0, -17);
+            return b.ToMesh();
+        }
+
         /// Painted discs on short pegs.
         static Mesh Flowers()
         {

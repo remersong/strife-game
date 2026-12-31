@@ -27,6 +27,8 @@ type Game struct {
 	Rules rules.Config
 	// Publish receives live updates after they are committed. It may be nil.
 	Publish func(ctx context.Context, channel string, msg Update)
+	// AllowTeleport accepts any movement, for trying the game without walking.
+	AllowTeleport bool
 	// now overrides the database clock in tests.
 	now func() time.Time
 }

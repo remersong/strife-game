@@ -36,6 +36,7 @@ type Account struct {
 	Handle   string `json:"handle"`
 	Team     string `json:"team,omitempty"`
 	TeamName string `json:"team_name,omitempty"`
+	Color    int    `json:"color"`
 	JoinCode string `json:"join_code,omitempty"`
 }
 
@@ -72,10 +73,10 @@ func (g *Game) Authenticate(ctx context.Context, token string) (Account, error) 
 	hash := sha256.Sum256([]byte(token))
 	var a Account
 	err := g.db.QueryRow(ctx, `
-		SELECT a.id, a.handle, coalesce(t.id::text, ''), coalesce(t.name, ''), coalesce(t.join_code, '')
+		SELECT a.id, a.handle, coalesce(t.id::text, ''), coalesce(t.name, ''), coalesce(t.color, 0), coalesce(t.join_code, '')
 		FROM sessions s JOIN accounts a ON a.id = s.account_id LEFT JOIN teams t ON t.id = a.team_id
 		WHERE s.token_hash = $1 AND s.expires_at > now()`, hash[:]).
-		Scan(&a.ID, &a.Handle, &a.Team, &a.TeamName, &a.JoinCode)
+		Scan(&a.ID, &a.Handle, &a.Team, &a.TeamName, &a.Color, &a.JoinCode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrSession
 	}
@@ -101,7 +102,11 @@ func (g *Game) CreateTeam(ctx context.Context, account, name string) (id string,
 		if err := lockTeamless(ctx, tx, account); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO teams (name, join_code) VALUES ($1, $2) RETURNING id`,
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO teams (name, join_code, color) VALUES ($1, $2, (
+				-- The color fewest teams have.
+				SELECT c FROM generate_series(0, 7) c LEFT JOIN teams t ON t.color = c GROUP BY c ORDER BY count(t.id), c LIMIT 1))
+			RETURNING id`,
 			name, rand.Text()[:10]).Scan(&id); err != nil {
 			return err
 		}
