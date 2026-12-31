@@ -55,3 +55,31 @@ func TestDraft(t *testing.T) {
 		t.Fatalf("the lake should be the city, moved onto the path: %+v", s)
 	}
 }
+
+func TestCheckRefusesBadEdits(t *testing.T) {
+	c := rules.LatLng{Lat: 34.0765, Lng: -118.258}
+	path := element{Geom: []point{{c.Lat, c.Lng - .02}, {c.Lat, c.Lng + .02}}}
+	area := func(sites ...Site) *Area { return &Area{Lat: c.Lat, Lng: c.Lng, Meters: 1000, Sites: sites} }
+	city := Site{Name: "City", City: true, Lat: c.Lat + .0005, Lng: c.Lng}
+	good := area(city, Site{Name: "Block", Lat: c.Lat, Lng: c.Lng + .001})
+	if err := check(good, nil, []element{path}); err != nil {
+		t.Fatal(err)
+	}
+	if good.Sites[0].Lat != c.Lat || good.Sites[0].Zone == "" {
+		t.Fatalf("new site was not moved to the path: %+v", good.Sites[0])
+	}
+	for name, a := range map[string]*Area{
+		"no city":    area(Site{Name: "Block", Lat: c.Lat, Lng: c.Lng}),
+		"two cities": area(city, Site{Name: "Other", City: true, Lat: c.Lat, Lng: c.Lng + .001}),
+		"crowded":    area(city, Site{Name: "Near", Lat: c.Lat, Lng: c.Lng + .0002}),
+		"off path":   area(Site{Name: "Hill", City: true, Lat: c.Lat + .003, Lng: c.Lng}),
+		"outside":    area(Site{Name: "Far", City: true, Lat: c.Lat, Lng: c.Lng + .015}),
+	} {
+		if check(a, nil, []element{path}) == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if check(area(city), []element{node(1, c.Lat, c.Lng)}, []element{path}) == nil {
+		t.Error("a site at a school was accepted")
+	}
+}

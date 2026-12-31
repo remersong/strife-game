@@ -101,8 +101,8 @@ type Site struct {
 	Kind  string  `json:"kind"`
 	Lat   float64 `json:"lat"`
 	Lng   float64 `json:"lng"`
-	Zone  string  `json:"zone"`
-	OSM   string  `json:"osm"`
+	Zone  string  `json:"zone"` // empty on a hand-added site until -edit checks it
+	OSM   string  `json:"osm,omitempty"`
 	score float64
 }
 
@@ -217,6 +217,116 @@ func snap(p rules.LatLng, paths []element) (rules.LatLng, float64) {
 	return best, far
 }
 
+// title makes stairways recognizable, since most are named after a street.
+func title(name, kind string) string {
+	if kind == "steps" && !strings.Contains(name, "Stair") && !strings.Contains(name, "Steps") {
+		return name + " Stairs"
+	}
+	return name
+}
+
+// check validates a hand-edited area. New sites, which have no zone yet, are
+// moved to the nearest path and kept away from schools.
+func check(a *Area, schools, paths []element) error {
+	cities := map[string]string{}
+	for i := range a.Sites {
+		s := &a.Sites[i]
+		at := rules.LatLng{Lat: s.Lat, Lng: s.Lng}
+		if s.Zone == "" {
+			moved := 0.
+			if at, moved = snap(at, paths); moved > maxSnap {
+				return fmt.Errorf("%s: no public path nearby", s.Name)
+			}
+			s.Lat, s.Lng = math.Round(at.Lat*1e6)/1e6, math.Round(at.Lng*1e6)/1e6
+		}
+		if slices.ContainsFunc(schools, func(e element) bool { return e.distance(at) < schoolSpace }) {
+			return fmt.Errorf("%s: too close to a school", s.Name)
+		}
+		if rules.Distance(at, rules.LatLng{Lat: a.Lat, Lng: a.Lng}) > a.Meters {
+			return fmt.Errorf("%s: outside the area", s.Name)
+		}
+		for _, o := range a.Sites[:i] {
+			if d := rules.Distance(at, rules.LatLng{Lat: o.Lat, Lng: o.Lng}); d < spacing {
+				return fmt.Errorf("%s: only %.0f m from %s", s.Name, d, o.Name)
+			}
+		}
+		cell, err := h3.LatLngToCell(h3.NewLatLng(s.Lat, s.Lng), game.ZoneResolution)
+		if err != nil {
+			return err
+		}
+		s.Zone = cell.String()
+		if s.City {
+			if cities[s.Zone] != "" {
+				return fmt.Errorf("%s: zone %s already has a city, %s", s.Name, s.Zone, cities[s.Zone])
+			}
+			cities[s.Zone] = s.Name
+		}
+	}
+	for _, s := range a.Sites {
+		if cities[s.Zone] == "" {
+			return fmt.Errorf("%s: zone %s has no city", s.Name, s.Zone)
+		}
+	}
+	slices.SortStableFunc(a.Sites, func(x, y Site) int {
+		if x.Zone == y.Zone && x.City != y.City {
+			if x.City {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(x.Zone, y.Zone)
+	})
+	return nil
+}
+
+func edit(path, page, env string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var a Area
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	_, schools, paths, err := fetch(rules.LatLng{Lat: a.Lat, Lng: a.Lng}, a.Meters)
+	if err != nil {
+		return err
+	}
+	if err := check(&a, schools, paths); err != nil {
+		return err
+	}
+	if data, err = json.MarshalIndent(a, "", "  "); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	list(a.Sites)
+	if page == "" {
+		return nil
+	}
+	token, err := publicToken(env)
+	if err != nil {
+		return err
+	}
+	return review(page, a, token)
+}
+
+func list(sites []Site) {
+	zone := ""
+	for _, s := range sites {
+		if s.Zone != zone {
+			zone = s.Zone
+			fmt.Println()
+		}
+		mark := "   "
+		if s.City {
+			mark = " * "
+		}
+		fmt.Printf("%s%-45s %s\n", mark, s.Name, s.Kind)
+	}
+}
+
 // draft picks landmarks for each zone and reports why others were dropped.
 func draft(center rules.LatLng, meters float64, places, schools, paths []element) ([]Site, map[string]int, error) {
 	dropped := map[string]int{}
@@ -244,7 +354,7 @@ func draft(center rules.LatLng, meters float64, places, schools, paths []element
 		if err != nil {
 			return nil, nil, err
 		}
-		found = append(found, Site{Name: e.Tags["name"], Kind: kind, Lat: math.Round(loc.Lat*1e6) / 1e6, Lng: math.Round(loc.Lng*1e6) / 1e6,
+		found = append(found, Site{Name: title(e.Tags["name"], kind), Kind: kind, Lat: math.Round(loc.Lat*1e6) / 1e6, Lng: math.Round(loc.Lng*1e6) / 1e6,
 			Zone: cell.String(), OSM: fmt.Sprintf("%s/%d", e.Type, e.ID), score: score})
 	}
 	slices.SortFunc(found, func(a, b Site) int {
@@ -334,7 +444,14 @@ func main() {
 	out := flag.String("out", "", "area file to write; an existing file is never replaced")
 	page := flag.String("review", "", "review map to write")
 	env := flag.String("env", "../.env", "file holding MAPBOX_PUBLIC_TOKEN")
+	change := flag.String("edit", "", "check a hand-edited area file instead of drafting one")
 	flag.Parse()
+	if *change != "" {
+		if err := edit(*change, *page, *env); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *name == "" || *tz == "" || *out == "" || (*lat == 0 && *lng == 0) {
 		flag.Usage()
 		os.Exit(2)
@@ -369,18 +486,7 @@ func run(name, tz string, center rules.LatLng, meters float64, out, page, env st
 	if err := f.Close(); err != nil {
 		return err
 	}
-	zone := ""
-	for _, s := range sites {
-		if s.Zone != zone {
-			zone = s.Zone
-			fmt.Println()
-		}
-		mark := "   "
-		if s.City {
-			mark = " * "
-		}
-		fmt.Printf("%s%-45s %s\n", mark, s.Name, s.Kind)
-	}
+	list(sites)
 	fmt.Printf("\n%d landmarks from %d candidates. Dropped: %v\n", len(sites), len(places), dropped)
 	if page == "" {
 		return nil
