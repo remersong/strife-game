@@ -18,3 +18,6 @@
 /client/*.slnx
 /client/Assets/Resources/Mapbox/
 /client/Assets/Resources/Mapbox.meta
+# Copied from the Mapbox package by ProjectSetup
+/client/Assets/MapboxSample/
+/client/Assets/MapboxSample.meta

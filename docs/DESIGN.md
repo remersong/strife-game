@@ -29,8 +29,10 @@ default that can still change. Numbers live in `server/internal/rules/config.go`
 
 ## Proposed stack
 Unity 6.3 LTS with the Mapbox Unity SDK behind our own map interface; Go
-server; Postgres with PostGIS; Redis; containers on Google Cloud; H3 hexagons
-for zones.
+server; Postgres with PostGIS; Redis; containers on Google Cloud. The server
+still uses H3 hexagons for zones; `server/cmd/zones` will replace them with
+zones of about 0.75 km2 whose borders follow big streets, water, rail and park
+edges, worked out automatically from OpenStreetMap.
 
 ## How the server works
 - Servers hold no game state. An action locks the player and one site or crate,

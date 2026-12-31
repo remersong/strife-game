@@ -279,7 +279,41 @@ func check(a *Area, schools, paths []element) error {
 	return nil
 }
 
-func edit(path, page, env string) error {
+// export writes the area for the game client, with zone borders worked out.
+func export(path string, a Area) error {
+	type zone struct {
+		ID     string  `json:"id"`
+		Points []point `json:"points"`
+	}
+	out := struct {
+		Name  string  `json:"name"`
+		Lat   float64 `json:"lat"`
+		Lng   float64 `json:"lng"`
+		Sites []Site  `json:"sites"`
+		Zones []zone  `json:"zones"`
+	}{a.Name, a.Lat, a.Lng, a.Sites, nil}
+	for i, s := range a.Sites { // sorted by zone
+		if i > 0 && a.Sites[i-1].Zone == s.Zone {
+			continue
+		}
+		b, err := h3.CellFromString(s.Zone).Boundary()
+		if err != nil {
+			return err
+		}
+		z := zone{ID: s.Zone}
+		for _, p := range b {
+			z.Points = append(z.Points, point{p.Lat, p.Lng})
+		}
+		out.Zones = append(out.Zones, z)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+func edit(path, page, client, env string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -302,6 +336,11 @@ func edit(path, page, env string) error {
 		return err
 	}
 	list(a.Sites)
+	if client != "" {
+		if err := export(client, a); err != nil {
+			return err
+		}
+	}
 	if page == "" {
 		return nil
 	}
@@ -444,10 +483,11 @@ func main() {
 	out := flag.String("out", "", "area file to write; an existing file is never replaced")
 	page := flag.String("review", "", "review map to write")
 	env := flag.String("env", "../.env", "file holding MAPBOX_PUBLIC_TOKEN")
+	client := flag.String("client", "", "with -edit, also write the area for the game client")
 	change := flag.String("edit", "", "check a hand-edited area file instead of drafting one")
 	flag.Parse()
 	if *change != "" {
-		if err := edit(*change, *page, *env); err != nil {
+		if err := edit(*change, *page, *client, *env); err != nil {
 			log.Fatal(err)
 		}
 		return
