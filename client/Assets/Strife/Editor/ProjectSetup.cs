@@ -288,6 +288,12 @@ namespace Strife.Editor
         {
             WriteToken();
             AssetDatabase.Refresh();
+            foreach (var guid in AssetDatabase.FindAssets("t:Shader", new[] { Own }))
+            {
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                // Unity would otherwise ship it and draw it in pink.
+                if (ShaderUtil.ShaderHasError(AssetDatabase.LoadAssetAtPath<Shader>(path))) throw new Exception("Broken shader: " + path);
+            }
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = new[] { ScenePath }, locationPathName = "Build/iOS", target = BuildTarget.iOS, options = BuildOptions.Development,

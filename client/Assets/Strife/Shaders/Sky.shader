@@ -24,11 +24,11 @@ Shader "Strife/Sky"
             {
                 float3 ray = normalize(i.ray);
                 // The camera looks down a little, so bring the sky down into view.
-                float3 real = ray;
+                float3 level = ray;
                 ray.y += 0.2;
                 half3 color = lerp(_Haze.rgb, _Zenith.rgb, smoothstep(-0.06, 0.3, ray.y));
                 Light sun = GetMainLight();
-                half toward = saturate(dot(real, sun.direction));
+                half toward = saturate(dot(level, sun.direction));
                 color += sun.color * (pow(toward, 900) * 2 + pow(toward, 12) * 0.12);
                 float2 up = ray.xz / max(ray.y + 0.32, 0.08);
                 half cloud = Noise(up * 0.22 + _Time.y * 0.0016).a * 0.65 + Noise(up * 0.55 - _Time.y * 0.002).r * 0.35;
