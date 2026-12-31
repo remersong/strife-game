@@ -21,7 +21,7 @@ func world(t *testing.T, edit func(*Config)) *World {
 	// Fixed numbers, so that tuning Default does not break these tests.
 	cfg.NeutralBlock, cfg.NeutralCity = 50, 500
 	cfg.BlockPerHour, cfg.BlockCap = 10, 200
-	cfg.CrateTroops = 10
+	cfg.CrateTroops, cfg.FinalDayX = 10, 1
 	if edit != nil {
 		edit(&cfg)
 	}
@@ -347,4 +347,20 @@ func TestViewHidesDistantGarrisons(t *testing.T) {
 	check("blue1", LatLng{math.NaN(), 0}, false, 0)
 	_, err = w.View(t0, "nobody", here)
 	fails(t, err, ErrUnknown)
+}
+
+func TestFinalDayCountsMore(t *testing.T) {
+	w := world(t, func(c *Config) { c.HoldPoints, c.EndPoints, c.FinalDayX = 1, 0, 3 })
+	final := w.End().Add(-24 * time.Hour)
+	take := final.Add(-2 * time.Hour)
+	give(w, "red1", 600, take)
+	_, err := w.Attack(take, "red1", here, "c", 600)
+	ok(t, err)
+	eq(t, "before the final day", int(w.Scores(final)["red"]), 2)
+	eq(t, "one hour in", int(w.Scores(final.Add(time.Hour))["red"]), 2+3)
+	give(w, "blue1", 5000, take)
+	_, err = w.Attack(final.Add(4*time.Hour), "blue1", here, "c", 5000)
+	ok(t, err)
+	eq(t, "red banked", int(w.Scores(w.End())["red"]), 2+12)
+	eq(t, "blue", int(w.Scores(w.End())["blue"]), 60)
 }

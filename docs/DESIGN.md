@@ -33,8 +33,10 @@ server; Postgres with PostGIS; Redis; containers on Google Cloud; H3 hexagons
 for zones.
 
 ## Open
-- How does the final day stay exciting? In simulation, whoever leads going into
-  it nearly always wins, even with a large end bonus.
+- How does the final day stay exciting? City hours count triple then, but in
+  simulation whoever leads going into it still wins about 94% of the time (96%
+  at x1, 90% at x6). The leader is hard to dislodge, so points alone will not
+  fix it.
 - Should small teams and solo players compete separately?
 - How do sparse places work, where a zone has too few landmarks?
 - Later: golden zones, landmark prestige, troop types, AR.

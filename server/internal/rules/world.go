@@ -126,7 +126,7 @@ type World struct {
 	sites     map[SiteID]*Site
 	siteIDs   []SiteID // insertion order, for deterministic iteration
 	nextCrate CrateID
-	held      map[TeamID]time.Duration // open city time from holdings that have ended
+	held      map[TeamID]time.Duration // weighted city time from holdings that have ended
 }
 
 // New creates a world whose first round begins at start. tz decides the hours
@@ -472,7 +472,7 @@ func (w *World) Attack(now time.Time, pid PlayerID, pos LatLng, sid SiteID, n in
 	}
 	e.Kind, e.PrevOwner, e.Garrison = Captured, s.Owner, s.Troops
 	if s.Kind == City && s.Owner != "" {
-		w.held[s.Owner] += w.openTime(s.since, now)
+		w.held[s.Owner] += w.holdTime(s.since, now)
 	}
 	s.Owner, s.asOf, s.since = p.team, now, now
 	return e, nil
@@ -533,6 +533,18 @@ func (w *World) openTime(from, to time.Time) time.Duration {
 	}
 }
 
+// holdTime is openTime with the last 24 hours of the round weighted up.
+func (w *World) holdTime(from, to time.Time) time.Duration {
+	total := w.openTime(from, to)
+	if final := w.End().Add(-24 * time.Hour); to.After(final) {
+		if from.Before(final) {
+			from = final
+		}
+		total += time.Duration(w.cfg.FinalDayX-1) * w.openTime(from, to)
+	}
+	return total
+}
+
 // Scores returns each team's points at now. The end bonus appears once the
 // round is over. Teams that never held a city are omitted.
 func (w *World) Scores(now time.Time) map[TeamID]float64 {
@@ -546,7 +558,7 @@ func (w *World) Scores(now time.Time) map[TeamID]float64 {
 	}
 	for _, s := range w.sites {
 		if s.Kind == City && s.Owner != "" {
-			held[s.Owner] += w.openTime(s.since, now)
+			held[s.Owner] += w.holdTime(s.since, now)
 		}
 	}
 	out := map[TeamID]float64{}

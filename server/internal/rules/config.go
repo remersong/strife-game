@@ -39,6 +39,7 @@ type Config struct {
 
 	HoldPoints int // points per city for each open hour it is held
 	EndPoints  int // points per city owned when the round ends
+	FinalDayX  int // multiplies HoldPoints during the last 24 hours
 
 	// Actions are accepted from OpenHour up to CloseHour, local time.
 	// Equal values mean the game never closes.
@@ -55,7 +56,7 @@ func Original() Config {
 		PerPlayer: true, CaptorInherits: true,
 		CrateTroops: 5, CrateClaims: 10, CrateInterval: 5 * time.Minute,
 		CarryLife: 4 * 24 * time.Hour, TeamMax: 10, ReachMeters: 60,
-		EndPoints: 1,
+		EndPoints: 1, FinalDayX: 1,
 	}
 }
 
@@ -68,7 +69,7 @@ func Default() Config {
 		BlockCap: 400, CityCap: 1000,
 		CrateTroops: 20, CrateClaims: 10, CrateInterval: time.Hour, CrateMax: 3,
 		CarryLife: 4 * 24 * time.Hour, TeamMax: 10, ReachMeters: 60,
-		ScoutMeters: 150, HoldPoints: 1, EndPoints: 10,
+		ScoutMeters: 150, HoldPoints: 1, EndPoints: 10, FinalDayX: 3,
 		OpenHour: 7, CloseHour: 22,
 	}
 }
@@ -81,8 +82,8 @@ func (c Config) Validate() error {
 		c.BlockCap < 0, c.CityCap < 0, c.CrateMax < 0, c.CarryCap < 0,
 		c.HoldPoints < 0, c.EndPoints < 0, c.ScoutMeters < 0:
 		return errors.New("rules: troop, score and scouting numbers cannot be negative")
-	case c.CrateTroops <= 0, c.CrateClaims <= 0, c.TeamMax <= 0, c.ReachMeters <= 0:
-		return errors.New("rules: crate, team and reach values must be positive")
+	case c.CrateTroops <= 0, c.CrateClaims <= 0, c.TeamMax <= 0, c.ReachMeters <= 0, c.FinalDayX <= 0:
+		return errors.New("rules: crate, team, reach and final day values must be positive")
 	case c.OpenHour < 0, c.CloseHour > 24, c.OpenHour > c.CloseHour:
 		return errors.New("rules: opening hours must satisfy 0 <= open <= close <= 24")
 	}
