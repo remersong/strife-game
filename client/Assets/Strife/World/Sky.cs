@@ -8,6 +8,8 @@ namespace Strife.World
     {
         public Light Sun;
         public static float Here { get; private set; }
+        /// The way toward the sun, or the moon after dark.
+        public static Vector3 Light { get; private set; }
         public double Latitude = 34.07, Longitude = -118.26;
         [Tooltip("Local solar hour to show, or below 0 for the real time.")] public float Hour = -1;
 
@@ -23,6 +25,16 @@ namespace Strife.World
             new() { height = 4, sun = C(0xFFB978), power = 1.2f, top = C(0xB2B0D0), side = C(0xAE9CA4), haze = C(0xFFCDA2), zenith = C(0x7E9CCC), night = .25f },
             new() { height = 18, sun = C(0xFFE9C8), power = 1.32f, top = C(0xBCD0EA), side = C(0xB2B0A8), haze = C(0xDCEAEE), zenith = C(0x72B2E4), night = 0 },
             new() { height = 50, sun = C(0xFFF4DE), power = 1.36f, top = C(0xC4DAF0), side = C(0xB6B4AC), haze = C(0xD2E9F4), zenith = C(0x5CA8E6), night = 0 },
+        };
+
+        // For the toy theater: a painted backdrop rather than a real sky.
+        static readonly Look[] Painted =
+        {
+            new() { height = -12, sun = C(0xC2BCFF), power = .85f, top = C(0x8274C4), side = C(0x5E4C8E), haze = C(0x6A5296), zenith = C(0x241C54), night = 1 },
+            new() { height = -3, sun = C(0xF0A8C0), power = .8f, top = C(0x9A7CB8), side = C(0x845E90), haze = C(0xE0909C), zenith = C(0x4C3C80), night = .8f },
+            new() { height = 4, sun = C(0xFFBE84), power = 1.2f, top = C(0xC8B0CC), side = C(0xB89AA0), haze = C(0xFFC79C), zenith = C(0xC77F9A), night = .25f },
+            new() { height = 18, sun = C(0xFFE6C0), power = 1.32f, top = C(0xCAD6DC), side = C(0xBCAEA2), haze = C(0xF9E6C6), zenith = C(0x86C6BC), night = 0 },
+            new() { height = 50, sun = C(0xFFF0D6), power = 1.36f, top = C(0xCEDCDE), side = C(0xBEB2A6), haze = C(0xF6EBD2), zenith = C(0x74BEB8), night = 0 },
         };
 
         void Awake()
@@ -44,8 +56,9 @@ namespace Strife.World
             var height = (float)(Math.Asin(up) * 180 / Math.PI);
 
             var i = 1;
-            while (i < Looks.Length - 1 && Looks[i].height < height) i++;
-            Look a = Looks[i - 1], b = Looks[i];
+            var looks = Style.Craft ? Painted : Looks;
+            while (i < looks.Length - 1 && looks[i].height < height) i++;
+            Look a = looks[i - 1], b = looks[i];
             var t = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(a.height, b.height, height));
 
             // After dark the moon lights from where the sun would be, never from below
@@ -53,6 +66,7 @@ namespace Strife.World
             var flat = new Vector3((float)east, 0, (float)north).normalized;
             var shown = Mathf.Clamp(Mathf.Abs(height), 28, 58) * Mathf.Deg2Rad;
             Sun.transform.rotation = Quaternion.LookRotation(-(flat * Mathf.Cos(shown) + Vector3.up * Mathf.Sin(shown)));
+            Light = -Sun.transform.forward;
             Sun.color = Color.Lerp(a.sun, b.sun, t);
             Sun.intensity = Mathf.Lerp(a.power, b.power, t);
             Color haze = Color.Lerp(a.haze, b.haze, t);

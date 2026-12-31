@@ -27,6 +27,16 @@ Shader "Strife/Sky"
                 float3 level = ray;
                 ray.y += 0.2;
                 half3 color = lerp(_Haze.rgb, _Zenith.rgb, smoothstep(-0.06, 0.3, ray.y));
+                if (_Board.z > 0.5)
+                {
+                    // Painted on the back wall of a toy theater, in broad strokes. The rest hangs from strings.
+                    float around = atan2(level.x, level.z) / 6.2832;
+                    float2 at = float2(around * 9, ray.y * 2.2);
+                    half wander = Noise(at * 0.13).r;
+                    half stroke = Noise(float2(around * 3, ray.y * 7 + wander * 0.6)).g * 0.6 + Noise(float2(around * 14, ray.y * 22 + wander)).a * 0.4;
+                    color = lerp(_Haze.rgb, _Zenith.rgb, smoothstep(-0.05, 0.34, ray.y + (stroke - 0.5) * 0.12));
+                    return half4(color * (0.93 + 0.14 * stroke), 1);
+                }
                 Light sun = GetMainLight();
                 half toward = saturate(dot(level, sun.direction));
                 color += sun.color * (pow(toward, 900) * 2 + pow(toward, 12) * 0.12);

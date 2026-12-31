@@ -312,7 +312,7 @@ namespace Strife.Editor
     public static class Preview
     {
         const string Key = "strife-preview";
-static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (3200, 0, 11), (210, 200, 20.5f), (6800, 0, 14) };
+static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (210, 95, 12), (210, 268, 20.5f), (170, 215, 14.5f), (3200, 0, 11) };
         static double next;
         static int shot;
 

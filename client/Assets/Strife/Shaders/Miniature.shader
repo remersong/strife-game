@@ -60,6 +60,14 @@ Shader "Strife/Miniature"
                 }
                 #endif
                 float3 root = TransformObjectToWorld(float3(0, 0, 0));
+                if (_Board.z > 0.5)
+                {
+                    // No two are alike: some taller, and all a little crooked.
+                    float3 luck = frac(sin(dot(floor(root.xz), float2(12.9, 78.2)) + float3(0, 2.1, 4.7)) * 437.5);
+                    float high = p.y - root.y;
+                    p.y = root.y + high * lerp(0.84, 1.36, luck.x * luck.x);
+                    p.xz += (luck.yz - 0.5) * high * 0.15;
+                }
                 p = root + (p - root) * Risen(root.xz) * min(1, Clear(root.xz));
             }
             #endif
@@ -97,6 +105,7 @@ Shader "Strife/Miniature"
                 half4 color : COLOR;
                 float4 data : TEXCOORD2;
                 half2 extra : TEXCOORD3; // plants: a random number, and height
+                float3 local : TEXCOORD4; // where on the model, for wood grain
             };
 
             Varyings Vert(Attributes v)
@@ -109,6 +118,7 @@ Shader "Strife/Miniature"
                 o.color = v.color;
                 o.data = v.data;
                 o.extra = 0;
+                o.local = v.position.xyz;
                 #if _KIND_PLANT
                 float3 root = TransformObjectToWorld(float3(0, 0, 0));
                 o.extra = half2(frac(sin(dot(root.xz, float2(12.9, 78.2))) * 437.5) - 0.5, v.position.y);
@@ -155,7 +165,17 @@ Shader "Strife/Miniature"
                 albedo *= 1 + i.extra.x * half3(0.42, 0.2, 0.25) * (1 - 0.35 * _Board.x);
                 albedo *= lerp(0.66 + 0.2 * _Board.x, 1.06, saturate(i.extra.y / 5));
                 through = 0.35 * (1 - _Board.x);
+                if (_Board.z > 0.5 && i.data.w > 0.5)
+                {
+                    // Whatever paint was open that day.
+                    half pick = i.extra.x + 0.5, light_ = dot(albedo, half3(0.3, 0.59, 0.11)) * 2.4;
+                    half3 paint = pick < 0.4 ? half3(0.36, 0.55, 0.2) : pick < 0.62 ? half3(0.16, 0.48, 0.4) : pick < 0.8 ? half3(0.6, 0.55, 0.16) : pick < 0.91 ? half3(0.52, 0.36, 0.62) : half3(0.86, 0.46, 0.5);
+                    albedo = paint * light_;
+                }
                 #endif
+
+                // How worn the paint is here, for carved things.
+                half rim = 0;
 
                 // Who holds this land, and how close its border is.
                 float2 uv = (i.world.xz - _ZoneFrame.xy) * _ZoneFrame.zw;
@@ -198,7 +218,8 @@ Shader "Strife/Miniature"
                 if (_Board.x > 0.5)
                 {
                     bool roof = i.data.w > 6.5 || i.data.w < 3.5;
-                    if (roof) albedo = lerp(albedo, owner.rgb * 1.05 + 0.03, owner.a * 0.92);
+                    rim = i.data.w > 4.5 ? i.data.x : 0.8 * (1 - saturate(abs(i.data.y - i.data.z) / 0.7));
+                    if (roof) albedo = lerp(albedo, (owner.rgb * 1.05 + 0.03) * lerp(1, 0.82 + 0.36 * frac(i.extra.x * 5), _Board.z), owner.a * 0.92);
                     else if (i.data.w > 5.5) glow = step(0.35, frac(i.extra.x * 7 + round(normal.x) * 0.37 + round(normal.z) * 0.61)) * _Night * half3(1, 0.62, 0.26) * 1.7;
                     else if (i.data.w < 4.5)
                     {
@@ -258,11 +279,27 @@ Shader "Strife/Miniature"
                     albedo = lerp(albedo, half3(0.8, 0.95, 0.95), paint * 0.6);
                     normal = normalize(half3(slope.x * 0.08, 1, slope.y * 0.08));
                     shine = 0.6;
+                    if (_Board.z > 0.5)
+                    {
+                        // Blue-stained wood, cut into rows of waves that slowly slide.
+                        float bend = Noise(float2(w.x * 0.004 + _Time.y * 0.002, w.y * 0.004)).r;
+                        float row2 = w.y / 8.5 + bend * 5 + sin(w.x / 13 + floor(w.y / 8.5 + bend * 5) * 2 + _Time.y * 0.5 * (frac(floor(w.y / 8.5 + bend * 5) / 2) > 0.2 ? 1 : -1)) * 0.22;
+                        float cut2 = frac(row2);
+                        half calm = saturate(1.5 - away / 520) * (1 - _Horizon.w);
+                        half fiber = Noise(float2(w.x * 0.012, w.y * 0.2)).b;
+                        half tone = Hash(float2(floor(row2), 3));
+                        albedo = lerp(half3(0.07, 0.36, 0.44), half3(0.16, 0.52, 0.54), lerp(0.5, tone, calm * 0.75));
+                        albedo *= 1 + (fiber - 0.34) * 0.4 * calm;
+                        albedo = lerp(albedo, half3(0.74, 0.9, 0.86), smoothstep(0.86, 0.93, cut2) * calm * 0.55);
+                        albedo *= 1 - smoothstep(0.16, 0, cut2) * 0.35 * calm;
+                        normal = normalize(half3(0, 1, (cut2 - 0.5) * 0.7 * calm));
+                        shine = 0.22;
+                    }
                 }
                 #endif
 
                 #if _KIND_PIECE
-                glow = albedo * i.data.z * (0.25 + _Night * 3);
+                glow = albedo * i.data.z * (0.25 + 0.55 * _Board.z + _Night * (3 - 1.6 * _Board.z));
                 #endif
 
                 #if _KIND_GROUND
@@ -309,6 +346,35 @@ Shader "Strife/Miniature"
                 else albedo = lerp(lerp(half3(1, 0.98, 0.93) * gray, albedo, 0.4), albedo, max(border.g, 1 - _Horizon.w)); // out of play, from above
                 #endif
 
+                #if !_KIND_WATER
+                if (_Board.z > 0.5)
+                {
+                    float3 q = i.local;
+                    half close = saturate(1.7 - away / 330) * (1 - _Horizon.w);
+                    #if _KIND_GROUND
+                    // Brush strokes, and the grain showing through.
+                    half stroke = Noise(float2(i.world.x * 0.006, i.world.z * 0.052) + broad.r * 0.1).g;
+                    half fiber = Noise(float2(i.world.z * 0.24, i.world.x * 0.017)).b;
+                    albedo *= 1 + ((stroke - 0.5) * 0.2 + (fiber - 0.34) * 0.12) * max(close, 0.25);
+                    #else
+                    #if _KIND_PLANT
+                    rim = i.data.w > 0.5 && i.data.w < 1.5 ? i.data.x : 0;
+                    #elif _KIND_PIECE
+                    rim = i.data.y;
+                    #endif
+                    float shift = i.extra.x * 7;
+                    // Pale paint is thin, so warm wood shows through it.
+                    half pale = saturate(min(albedo.r, min(albedo.g, albedo.b)) * 1.6 - 0.35);
+                    albedo *= lerp(half3(1, 1, 1), half3(1, 0.83, 0.62), pale * (1 - 0.7 * i.data.z * step(i.data.w, 0.5)));
+                    half fiber = Noise(float2((q.x + q.z * 0.8) * 0.16 + shift, q.y * 0.02 + shift)).b;
+                    half brush = Noise(float2(q.y * 0.045 + shift, (q.x - q.z) * 0.03)).g;
+                    albedo *= 1 + ((fiber - 0.34) * 0.4 + (brush - 0.5) * 0.26) * close;
+                    half worn = smoothstep(0.62, 0.95, rim * 0.8 + (Noise(q.xy * 0.09 + q.z * 0.05 + shift).g - 0.5) * 1.3);
+                    albedo = lerp(albedo, half3(0.68, 0.43, 0.23), worn * 0.7 * close);
+                    #endif
+                }
+                #endif
+
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.world));
                 half clouds = lerp(0.8, 1, smoothstep(0.35, 0.6, Noise(i.world.xz * 0.00055 + _Time.y * 0.0022).a));
                 half facing = dot(normal, sun.direction);
@@ -319,6 +385,11 @@ Shader "Strife/Miniature"
                 glow += albedo * sun.color * pow(saturate(dot(-view, sun.direction)), 3) * 0.6 * sun.shadowAttenuation;
                 #endif
                 half3 color = albedo * light + glow;
+
+                #if _KIND_PLANT || _KIND_BUILDING || _KIND_PIECE
+                // A coat of varnish.
+                if (_Board.z > 0.5) color += sun.color * sun.shadowAttenuation * pow(saturate(dot(normal, normalize(sun.direction + view))), 28) * 0.16;
+                #endif
 
                 if (shine > 0)
                 {

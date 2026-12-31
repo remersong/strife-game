@@ -23,15 +23,23 @@ namespace Strife.World
         readonly List<Matrix4x4> beams = new(), boats = new(), birds = new();
         Mesh[] carMeshes;
         Mesh swan, bird, cloud, drop;
-        Mesh[] balloons;
+        Mesh[] balloons, clouds3;
+        Mesh star, sun, moon, key, whale, tail, fin;
+        readonly List<Matrix4x4> stars = new(), keys = new();
         readonly List<Matrix4x4> one = new(), clouds = new(), drops = new();
 
         void Start()
         {
-            carMeshes = System.Array.ConvertAll(Paints, Models.Car);
+            carMeshes = System.Array.ConvertAll(Paints, p => Style.Craft ? Models.ToyCar(p) : Models.Car(p));
             for (var i = 0; i < batches.Length; i++) batches[i] = new();
             (swan, bird) = (Models.Swan(), Models.Bird());
             if (!Style.Board) return;
+            if (Style.Craft)
+            {
+                clouds3 = new[] { Models.PlyCloud(1), Models.PlyCloud(5), Models.PlyCloud(9) };
+                (star, sun, moon, key) = (Models.HungStar(), Models.HungSun(), Models.HungMoon(), Models.Key());
+                (whale, tail, fin) = Models.Whale();
+            }
             (cloud, drop) = (Models.Cloud(), Models.Drop());
             balloons = new[] { Models.Balloon(new(222, 104, 88, 255)), Models.Balloon(new(92, 150, 204, 255)), Models.Balloon(new(240, 188, 84, 255)) };
         }
@@ -43,6 +51,7 @@ namespace Strife.World
             Row();
             Fly();
             if (!Style.Board) return;
+            if (Style.Craft) Hang();
             Drift();
             Spray();
         }
@@ -60,6 +69,7 @@ namespace Strife.World
                 one.Add(Matrix4x4.TRS(Ring(i * 2.1f + 1.2f + t * .006f, 330 + i * 70, 62 + i * 14 + 4 * Mathf.Sin(t * .3f + i)), Quaternion.Euler(2 * Mathf.Sin(t * .5f + i), t * 4 + i * 70, 0), Vector3.one * 2.1f));
                 Draw(balloons[i], one, Look.PieceMaterial, true);
             }
+            if (Style.Craft) return;
             clouds.Clear();
             for (var i = 0; i < 9; i++)
             {
@@ -67,6 +77,51 @@ namespace Strife.World
                 clouds.Add(Matrix4x4.TRS(Ring(angle, 460 + i * 37 % 150, 88 + i * 29 % 46), Quaternion.Euler(0, -angle * Mathf.Rad2Deg + 90, 0), Vector3.one * (1.3f + i % 3 * .35f)));
             }
             Draw(cloud, clouds, Look.PieceMaterial, false);
+        }
+
+        /// The sky of the toy theater, where everything is on strings, and a whale.
+        void Hang()
+        {
+            var t = Time.time;
+            var night = Shader.GetGlobalFloat("_Night");
+            // Facing the player, and swinging a little from high above.
+            Matrix4x4 Hung(float bearing, float far, float high, float size, float seed)
+            {
+                var way = Quaternion.Euler(0, bearing, 0) * Vector3.forward;
+                var at = Around.position + way * far + Vector3.up * high;
+                return Matrix4x4.TRS(at, Quaternion.LookRotation(-way) * Quaternion.Euler(1.5f * Mathf.Sin(t * .6f + seed), 7 * Mathf.Sin(t * .23f + seed * 2), 2.2f * Mathf.Sin(t * .47f + seed * 3)), Vector3.one * size);
+            }
+            for (var k = 0; k < clouds3.Length; k++)
+            {
+                clouds.Clear();
+                for (var i = k; i < 12; i += 3) clouds.Add(Hung(i * 30 + 11 + t * .12f, 400 + i * 53 % 130, 52 + i * 31 % 44, 1.15f + i * 7 % 5 * .1f, i));
+                Draw(clouds3[k], clouds, Look.PieceMaterial, false);
+            }
+            // The sun and moon take turns being lowered in, on the side the light comes from.
+            var light = Sky.Light;
+            var side = Mathf.Atan2(light.x, light.z) * Mathf.Rad2Deg;
+            void One(Mesh mesh, Matrix4x4 at) { one.Clear(); one.Add(at); Draw(mesh, one, Look.PieceMaterial, false); }
+            var up = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.35f, .75f, night));
+            if (up < .99f) One(sun, Hung(side, 470, 60 + up * 200, 1.6f, 4));
+            if (up > .01f) One(moon, Hung(side, 470, 60 + (1 - up) * 200, 1.8f, 7));
+            if (night > .1f)
+            {
+                stars.Clear();
+                for (var i = 0; i < 64; i++)
+                    stars.Add(Hung(i * 137.5f, 330 + i * 71 % 230, 30 + i * 43 % 62 + (1 - Mathf.SmoothStep(0, 1, night * 1.6f - i % 8 * .08f)) * 160, .8f + i % 4 * .25f, i));
+                Draw(star, stars, Look.PieceMaterial, false);
+            }
+
+            var angle = t * .017f + .9f;
+            var swim = Around.position + new Vector3(Mathf.Sin(angle) * 360, 56 + 8 * Mathf.Sin(t * .21f), Mathf.Cos(angle) * 360);
+            var body = Matrix4x4.TRS(swim, Quaternion.LookRotation(new(Mathf.Cos(angle), .09f * Mathf.Cos(t * .21f), -Mathf.Sin(angle))) * Quaternion.Euler(0, 0, 5 * Mathf.Sin(t * .4f)), Vector3.one * 1.75f);
+            var beat = Mathf.Sin(t * 1.15f);
+            One(whale, body);
+            One(tail, body * Matrix4x4.TRS(new(0, 1.8f, -14.2f), Quaternion.Euler(16 * beat, 0, 0), Vector3.one));
+            one.Clear();
+            for (var s = 0; s < 2; s++)
+                one.Add(body * Matrix4x4.TRS(new(s == 0 ? 4.6f : -4.6f, -2.2f, 3.5f), Quaternion.Euler(0, s * 180, -14 + 13 * Mathf.Sin(t * 1.15f + 1)), new(1, 1, s == 0 ? 1 : -1)));
+            Draw(fin, one, Look.PieceMaterial, false);
         }
 
         /// A fountain on the nearest lake.
@@ -110,6 +165,7 @@ namespace Strife.World
         {
             foreach (var b in batches) b.Clear();
             beams.Clear();
+            keys.Clear();
             for (var tries = 0; cars.Count < Cars && tries < 4; tries++) Spawn();
             for (var i = cars.Count - 1; i >= 0; i--)
             {
@@ -133,9 +189,11 @@ namespace Strife.World
                 // A little larger than life, like everything on a game board.
                 var m = Matrix4x4.TRS(world, turn, Vector3.one * 1.75f * Mathf.SmoothStep(0, 1, c.age));
                 batches[c.paint].Add(m);
+                if (Style.Craft) keys.Add(m * Matrix4x4.TRS(new(0, 1.05f, -2.1f), Quaternion.Euler(0, 0, c.age * 150), Vector3.one * 1.3f));
                 beams.Add(m * Matrix4x4.TRS(new(0, .25f, 7), Quaternion.identity, new(2.6f, 1, 5.5f)));
             }
             for (var i = 0; i < batches.Length; i++) Draw(carMeshes[i], batches[i], Look.PieceMaterial, true);
+            if (Style.Craft) Draw(key, keys, Look.PieceMaterial, false);
             if (Shader.GetGlobalFloat("_Night") > .05f) Draw(Look.Patch, beams, Look.GlowMaterial, false);
         }
 
@@ -214,6 +272,8 @@ namespace Strife.World
             {
                 var flock = i / 6;
                 float t = Time.time * .11f + flock * 2.2f, r = 120 + flock * (Style.Board ? 45 : 70);
+                // Never between the camera and the player.
+                if (Style.Craft) r += Mathf.Clamp(Horizon.Distance, 180, 320) + 20;
                 var middle = Around.position + new Vector3(Mathf.Sin(flock * 2.4f + Time.time * .013f), 0, Mathf.Cos(flock * 1.7f + Time.time * .017f)) * 90;
                 var ahead = new Vector3(-Mathf.Sin(t), 0, Mathf.Cos(t));
                 var side = new Vector3(Mathf.Cos(t), 0, Mathf.Sin(t));

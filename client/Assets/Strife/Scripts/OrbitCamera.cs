@@ -40,7 +40,7 @@ namespace Strife
             shown = Mathf.Lerp(shown, Distance, 1 - Mathf.Exp(-12 * Time.deltaTime));
 
             var rise = Mathf.InverseLerp(Mathf.Log(Near), Mathf.Log(3000), Mathf.Log(shown));
-            var pitch = Mathf.Lerp(19, 66, Mathf.SmoothStep(0, 1, rise));
+            var pitch = Mathf.Lerp(Style.Craft ? 15 : 19, 66, Mathf.SmoothStep(0, 1, rise));
             var turn = Quaternion.Euler(pitch, Heading, 0);
             // Look a little ahead, which keeps the player low on the screen.
             var ahead = Quaternion.Euler(0, Heading, 0) * Vector3.forward * shown * Mathf.Lerp(.26f, 0, rise);

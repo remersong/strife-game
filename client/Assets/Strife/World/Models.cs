@@ -5,7 +5,7 @@ namespace Strife.World
     /// Small models made from code. One unit is a meter. In Data, z is 1 for
     /// parts that light up at night, and w is how leaves are drawn: 0 not a
     /// leaf, 1 solid, 2 a leaf card, whose corner is in x and y.
-    public static class Models
+    public static partial class Models
     {
         static readonly Color32 Bark = new(150, 116, 88, 255);
 
@@ -13,8 +13,9 @@ namespace Strife.World
         public class Look { public Mesh near, far; public float nearRange, farRange; public bool shadow, leafy, house; }
 
         /// In the order of the Prop enum.
-        public static Look[] Props(bool board)
+        public static Look[] Props(bool board, bool craft)
         {
+            if (craft) return Carved();
             if (board)
                 return new Look[]
                 {
@@ -25,6 +26,7 @@ namespace Strife.World
                     new(),
                     new() { near = Lamp(), nearRange = 420 },
                     new() { near = House(), far = House(), nearRange = 420, farRange = 4, shadow = true, house = true },
+                    new(), // towers are only carved
                 };
             Color32 leaf = new(142, 170, 98, 255), pine = new(104, 142, 104, 255), bush = new(152, 176, 106, 255);
             return new Look[]
@@ -35,7 +37,7 @@ namespace Strife.World
                 new() { near = Shrub(bush, true), far = Shrub(bush, false), nearRange = 260, farRange = .5f, leafy = true },
                 new() { near = Tuft(), nearRange = 130, leafy = true },
                 new() { near = Lamp(), nearRange = 420 },
-                new(), // houses are only on the board
+                new(), new(), // houses are only on the board
             };
         }
 
@@ -145,7 +147,7 @@ namespace Strife.World
         public static Mesh Drop()
         {
             var b = new MeshBuffer();
-            Ball(b, Vector3.zero, Vector3.one, new(236, 250, 255, 255), 7, 5, 0, 0);
+            Ball(b, Vector3.zero, Vector3.one, new(236, 250, 255, 255), 7, 5, 0, 0, Style.Craft ? .2f : 0);
             return b.ToMesh();
         }
 
@@ -191,13 +193,13 @@ namespace Strife.World
             }
         }
 
-        static Mesh Palm()
+        static Mesh Palm(int leaves = 13, float broad = .62f)
         {
             var b = new MeshBuffer();
             Lathe(b, new(186, 156, 124, 255), 6, Vector3.zero, 0, (.4f, 0), (.24f, 1.2f), (.2f, 6), (.24f, 10.4f));
-            for (var i = 0; i < 13; i++)
+            for (var i = 0; i < leaves; i++)
             {
-                var turn = Quaternion.Euler(0, i * 27.7f * 5, 0);
+                var turn = Quaternion.Euler(0, leaves == 13 ? i * 27.7f * 5 : i * 360f / leaves, 0);
                 var color = Color32.Lerp(new(118, 170, 86, 255), new(88, 146, 80, 255), i % 3 / 2f);
                 Vector3 last = new(0, 10.3f, 0);
                 float width = .12f, droop = 1.3f + i % 4 * .55f;
@@ -205,7 +207,7 @@ namespace Strife.World
                 {
                     var t = s / 5f;
                     var next = new Vector3(0, 10.3f + 1.5f * Mathf.Sin(t * 2.4f) - t * t * droop, t * 3.5f);
-                    var wide = Mathf.Sin(t * 2.8f) * .62f;
+                    var wide = Mathf.Sin(t * 2.8f) * broad;
                     // Each leaf is folded down the middle.
                     for (var side = -1; side <= 1; side += 2)
                     {
@@ -318,10 +320,11 @@ namespace Strife.World
         {
             var b = new MeshBuffer();
             var white = new Color32(255, 253, 248, 255);
-            Ball(b, Vector3.zero, new(.16f, .14f, .5f), white, 6, 4, 0, 0);
+            var light = Style.Craft ? .3f : 0;
+            Ball(b, Vector3.zero, new(.16f, .14f, .5f), white, 6, 4, 0, 0, light);
             for (var side = -1; side <= 1; side += 2)
             {
-                int Put(float x, float y, float z) => b.Add(new(x * side, y, z), Vector3.up, white, default);
+                int Put(float x, float y, float z) => b.Add(new(x * side, y, z), Vector3.up, white, new(0, 0, light, 0));
                 var (p, q, r, t, u) = (Put(.1f, 0, .28f), Put(.1f, 0, -.22f), Put(.75f, .42f, -.12f), Put(.7f, .42f, .3f), Put(1.5f, .5f, -.2f));
                 b.Triangle(p, q, r); b.Triangle(p, r, t); b.Triangle(t, r, u);
             }

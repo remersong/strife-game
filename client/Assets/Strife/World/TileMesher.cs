@@ -72,7 +72,7 @@ namespace Strife.World
     }
 
     /// Small things repeated all over a tile.
-    public enum Prop { Round, Tall, Palm, Bush, Tuft, Lamp, House }
+    public enum Prop { Round, Tall, Palm, Bush, Tuft, Lamp, House, Tower }
 
     /// Turns one raw map tile into miniature scenery. Runs on any thread.
     /// Units are map units: meters, stretched by Web Mercator.
@@ -88,7 +88,7 @@ namespace Strife.World
         readonly byte[] cells = new byte[Cells * Cells];
         byte[] lawns; // as cells, before anything is built on them
         readonly float size, unit; // tile width, and one real meter
-        readonly bool palms, board; // board: only simple wooden shapes
+        readonly bool palms, board, craft; // board: only simple wooden shapes; craft: carved ones
         readonly List<(Vector2 at, float reach)> houses = new();
         readonly System.Random random;
 
@@ -100,9 +100,9 @@ namespace Strife.World
 
         static Color32 Hex(int c) => new((byte)(c >> 16), (byte)(c >> 8), (byte)c, 255);
 
-        public TileMesher(float size, float unit, double latitude, int seed, bool board)
+        public TileMesher(float size, float unit, double latitude, int seed, bool board, bool craft)
         {
-            (this.size, this.unit, this.board) = (size, unit, board);
+            (this.size, this.unit, this.board, this.craft) = (size, unit, board, craft);
             palms = Math.Abs(latitude) < 35;
             random = new System.Random(seed);
         }
@@ -451,8 +451,8 @@ namespace Strife.World
                 var side = new Vector2(ahead.y, -ahead.x) * .82f;
                 var garden = Clip(new() { center - ahead * .7f - side, center - ahead - side * .6f, center - ahead + side * .6f, center - ahead * .7f + side,
                     center + ahead * .7f + side, center + ahead + side * .6f, center + ahead - side * .6f, center + ahead * .7f - side });
-                if (garden.Count > 2) Fill(Ground, new() { garden }, .14f * unit, Hex(0xB4D088), new(0, 0, 0, 1));
-                Props.Add((Prop.House, new(center.x, .1f * unit, center.y), scale, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg));
+                if (garden.Count > 2 && !garden.Exists(p => lawns[Mathf.Clamp((int)(-p.y / size * Cells), 0, Cells - 1) * Cells + Mathf.Clamp((int)(p.x / size * Cells), 0, Cells - 1)] == Blocked)) Fill(Ground, new() { garden }, .14f * unit, Hex(0xB4D088), new(0, 0, 0, 1));
+                Props.Add((craft && random.NextDouble() < .16 ? Prop.Tower : Prop.House, new(center.x, .1f * unit, center.y), scale, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg + (craft ? Next(-7, 7) : 0)));
                 return;
             }
             // Smooth away every small corner.
@@ -615,17 +615,18 @@ namespace Strife.World
                 {
                     // Backyards.
                     if (random.NextDouble() < clump * (board ? .5f : .8f))
-                        TryPlant(at, pick < (board ? .1 : .45) ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
+                        TryPlant(at, pick < (craft ? .22 : board ? .1 : .45) ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
                 }
                 else if (clump > .4f) TryPlant(at, palms && pick < .12 ? Prop.Palm : pick < .3 ? Prop.Tall : pick < .5 ? Prop.Bush : Prop.Round, Next(1, 1.7f), true);
             }
-            if (board) return;
-            step = 3.6f * unit;
+            if (board && !craft) return;
+            step = (craft ? 7 : 3.6f) * unit;
             for (var x = step / 2; x < size; x += step)
             for (var y = step / 2; y < size; y += step)
             {
                 var at = new Vector2(x + Next(-.5f, .5f) * step, -y + Next(-.5f, .5f) * step);
                 var cell = CellAt(at);
+                if (craft && Mathf.PerlinNoise(at.x / unit / 23 + 40, at.y / unit / 23 + 700) < .56f) continue;
                 if (cell == Grass || cell == Free && random.NextDouble() < .3) TryPlant(at, Prop.Tuft, Next(.7f, 1.5f), cell == Grass);
             }
         }

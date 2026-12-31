@@ -31,7 +31,7 @@ namespace Strife.World
 
         public override ILayerModule ConstructModule(MapService service, IMapInformation map, UnityContext context)
         {
-            Props = Models.Props(Style.Board);
+            Props = Models.Props(Style.Board, Style.Craft);
             Patch = Models.Patch();
             LampGlow = Models.Patch(12, new Vector3(0, .3f, 1));
             Settings.DataSettings.TilesetId = MapboxDefaultVector.GetParameters(VectorSourceType.MapboxStreetsV8).Id;
@@ -75,11 +75,11 @@ namespace Strife.World
             IEnumerator Make(VectorData data, Action<MeshGenerationTaskResult> done)
             {
                 var id = data.TileId;
-                var board = Style.Board;
+                var (board, craft) = (Style.Board, Style.Craft);
                 var work = Task.Run(() =>
                 {
                     var latitude = 180 / Math.PI * Math.Atan(Math.Sinh(Math.PI * (1 - 2 * (id.Y + .5) / (1 << id.Z))));
-                    var mesher = new TileMesher((float)(40075016.68557849 / (1 << id.Z)), (float)(1 / Math.Cos(latitude * Math.PI / 180)), latitude, id.X * 73856093 ^ id.Y * 19349663, board);
+                    var mesher = new TileMesher((float)(40075016.68557849 / (1 << id.Z)), (float)(1 / Math.Cos(latitude * Math.PI / 180)), latitude, id.X * 73856093 ^ id.Y * 19349663, board, craft);
                     mesher.Build(new Mapbox.VectorTile.VectorTile(Compression.Decompress(data.Data)));
                     return mesher;
                 });
