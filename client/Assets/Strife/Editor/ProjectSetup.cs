@@ -4,6 +4,7 @@ using System.Linq;
 using Mapbox.BaseModule.Data.Interfaces;
 using Mapbox.Example.Scripts.Map;
 using Mapbox.Example.Scripts.ModuleBehaviours;
+using Strife.World;
 using Mapbox.LocationModule;
 using Mapbox.LocationModule.Helpers;
 using UnityEditor;
@@ -74,7 +75,14 @@ namespace Strife.Editor
                 AssetDatabase.CreateAsset(pipeline, path);
             }
             pipeline.msaaSampleCount = 4;
-            pipeline.shadowDistance = 800;
+            pipeline.shadowDistance = 1800;
+            pipeline.shadowCascadeCount = 3;
+            pipeline.mainLightShadowmapResolution = 4096;
+            pipeline.supportsHDR = true;
+            var pipelineFields = new SerializedObject(pipeline);
+            pipelineFields.FindProperty("m_SoftShadowsSupported").boolValue = true;
+            pipelineFields.ApplyModifiedPropertiesWithoutUndo();
+            Lens(AssetDatabase.LoadAssetAtPath<UniversalRendererData>(Own + "/Renderer.asset"));
             EditorUtility.SetDirty(pipeline);
             GraphicsSettings.defaultRenderPipeline = pipeline;
 
@@ -91,19 +99,56 @@ namespace Strife.Editor
             EditorGraphicsSettings.SetRenderPipelineGlobalSettingsAsset<UniversalRenderPipeline>(global);
         }
 
-        static Material Unlit(string name, Color color)
+        /// Adds the close-up lens blur to the renderer.
+        static void Lens(UniversalRendererData renderer)
         {
-            var path = $"{Own}/{name}.mat";
+            if (renderer.rendererFeatures.Any(f => f is FullScreenPassRendererFeature)) return;
+            var lens = ScriptableObject.CreateInstance<FullScreenPassRendererFeature>();
+            lens.name = "Tilt shift";
+            lens.passMaterial = Paint("TiltShift", "Strife/TiltShift");
+            lens.injectionPoint = FullScreenPassRendererFeature.InjectionPoint.BeforeRenderingPostProcessing;
+            AssetDatabase.AddObjectToAsset(lens, renderer);
+            renderer.rendererFeatures.Add(lens);
+            renderer.SetDirty();
+            EditorUtility.SetDirty(renderer);
+            AssetDatabase.SaveAssets();
+        }
+
+        static Material Paint(string name, string shader, string keyword = null)
+        {
+            var path = $"{Own}/World/{name}.mat";
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (m == null)
             {
-                m = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+                m = new Material(Shader.Find(shader));
                 AssetDatabase.CreateAsset(m, path);
             }
-            m.SetColor("_BaseColor", color);
-            m.SetFloat("_Cull", 0); // lines are seen from both sides
+            m.shaderKeywords = keyword == null ? Array.Empty<string>() : new[] { keyword };
+            m.enableInstancing = true;
             EditorUtility.SetDirty(m);
             return m;
+        }
+
+        static VolumeProfile Grade()
+        {
+            const string path = Own + "/World/Grade.asset";
+            AssetDatabase.DeleteAsset(path);
+            var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+            AssetDatabase.CreateAsset(profile, path);
+            T Add<T>() where T : VolumeComponent
+            {
+                var c = profile.Add<T>(true);
+                AssetDatabase.AddObjectToAsset(c, profile);
+                return c;
+            }
+            Add<Tonemapping>().mode.value = TonemappingMode.Neutral;
+            var bloom = Add<Bloom>();
+            (bloom.threshold.value, bloom.intensity.value, bloom.scatter.value) = (1.05f, .55f, .6f);
+            var color = Add<ColorAdjustments>();
+            (color.postExposure.value, color.contrast.value, color.saturation.value) = (.12f, 9, 12);
+            var vignette = Add<Vignette>();
+            (vignette.intensity.value, vignette.smoothness.value) = (.2f, .5f);
+            return profile;
         }
 
         static void Scene()
@@ -122,27 +167,46 @@ namespace Strife.Editor
             // Beside the landmark, inside its reach but not in its pillar.
             var at = FormattableString.Invariant($"{start.lat - .0003},{start.lng}");
 
-            // Map: dark style, starting at the lake.
+            // Map: drawn by us, starting at the lake.
             map.MapInformation = new Mapbox.BaseModule.Map.MapInformation(at, 45, 1, 15);
-            map.GetComponent<StaticApiLayerModuleScript>().Settings.SourceType = ImagerySourceType.MapboxDark;
+            UnityEngine.Object.DestroyImmediate(map.GetComponent<StaticApiLayerModuleScript>());
+            UnityEngine.Object.DestroyImmediate(map.GetComponent<Mapbox.VectorModule.Unity.VectorLayerModuleScript>());
+            var world = map.gameObject.AddComponent<MiniatureMap>();
+            world.Settings.DataSettings = new() { CacheSize = 100, ClampDataLevelToMax = 15 };
+            world.GroundMaterial = Paint("Ground", "Strife/Miniature", "_KIND_GROUND");
+            world.BuildingMaterial = Paint("Building", "Strife/Miniature", "_KIND_BUILDING");
+            world.WaterMaterial = Paint("Water", "Strife/Miniature", "_KIND_WATER");
+            world.PlantMaterial = Paint("Plant", "Strife/Miniature", "_KIND_PLANT");
+            var pieces = Paint("Piece", "Strife/Miniature", "_KIND_PIECE");
+            var hidden = new SerializedObject(map);
+            hidden.FindProperty("_tileCreatorBehaviour").objectReferenceValue = null;
+            hidden.FindProperty("_defaultTileMaterial").objectReferenceValue = Paint("Nothing", "Strife/Nothing");
+            hidden.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(map);
             var factory = new SerializedObject(locations);
             factory.FindProperty("EditorLatitudeLongitude").stringValue = at;
             factory.ApplyModifiedPropertiesWithoutUndo();
 
-            // Neutral light, so buildings read as gray and landmarks stand out.
-            RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(.20f, .23f, .29f);
             var sun = Find("Directional Light").GetComponent<Light>();
-            sun.color = new Color(.80f, .87f, 1);
-            sun.intensity = .35f;
+            sun.shadows = LightShadows.Soft;
+            sun.shadowStrength = 1;
+            var sky = new GameObject("Sky").AddComponent<Sky>();
+            sky.Sun = sun;
+            (sky.Latitude, sky.Longitude) = (area.lat, area.lng);
+            var grade = new GameObject("Grade").AddComponent<Volume>();
+            grade.isGlobal = true;
+            grade.sharedProfile = Grade();
 
             // Camera: ours instead of the sample's rig.
             var camera = Find("MapCamera").GetComponent<Camera>();
             camera.transform.SetParent(null);
             camera.tag = "MainCamera";
-            camera.nearClipPlane = 2;
-            camera.farClipPlane = 9000;
+            camera.fieldOfView = 26; // a long lens makes the world look small
+            camera.nearClipPlane = 20;
+            camera.farClipPlane = 14000;
+            var cameraData = camera.GetUniversalAdditionalCameraData();
+            cameraData.renderPostProcessing = true;
+            cameraData.renderShadows = true;
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(.05f, .06f, .08f);
             camera.gameObject.AddComponent<OrbitCamera>().Target = player;
@@ -155,9 +219,13 @@ namespace Strife.Editor
             ours.Map = map;
             ours.Recenter = recenter;
             ours.AreaFile = areaFile;
-            ours.CityMaterial = Unlit("City", new Color(.95f, .70f, .22f));
-            ours.BlockMaterial = Unlit("Block", new Color(.30f, .62f, .96f));
-            ours.ZoneMaterial = Unlit("Zone", new Color(.35f, .48f, .66f));
+            ours.PieceMaterial = pieces;
+            ours.Demo = true;
+
+            var pawn = new GameObject("Player").AddComponent<Pawn>();
+            pawn.Follow = player;
+            pawn.Material = pieces;
+            foreach (var part in player.GetComponentsInChildren<Renderer>(true)) part.enabled = false;
 
             AddHud(map, locations, area.name);
             EditorSceneManager.SaveScene(scene, ScenePath);
@@ -227,7 +295,7 @@ namespace Strife.Editor
     public static class Preview
     {
         const string Key = "strife-preview";
-        static readonly (float distance, float heading)[] Shots = { (420, 0), (3200, 0) };
+static readonly (float distance, float heading, float hour)[] Shots = { (620, 20, 16.4f), (2600, 20, 10), (5200, 0, 15), (760, 200, 20.5f) };
         static double next;
         static int shot;
 
@@ -250,9 +318,9 @@ namespace Strife.Editor
             if (!EditorApplication.isPlaying) return;
             var camera = Camera.main;
             var orbit = camera.GetComponent<OrbitCamera>();
-            if (shot < Shots.Length) (orbit.Distance, orbit.Heading) = Shots[shot];
+            if (shot < Shots.Length) (orbit.Distance, orbit.Heading, UnityEngine.Object.FindFirstObjectByType<Sky>().Hour) = Shots[shot];
             if (EditorApplication.timeSinceStartup < next) return;
-            var target = new RenderTexture(780, 1688, 24);
+            var target = new RenderTexture(1170, 2532, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             camera.targetTexture = target;
             camera.Render();
             RenderTexture.active = target;

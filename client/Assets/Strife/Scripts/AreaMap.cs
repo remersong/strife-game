@@ -4,11 +4,12 @@ using Mapbox.BaseModule.Data.Vector2d;
 using Mapbox.BaseModule.Map;
 using Mapbox.Example.Scripts.Map;
 using Mapbox.LocationModule.Helpers;
+using Strife.World;
 using UnityEngine;
 
 namespace Strife
 {
-    /// Draws an area's zones and landmarks on the map.
+    /// Puts an area's zones and landmarks into the world.
     public class AreaMap : MonoBehaviour
     {
         [Serializable] public class Area { public string name; public double lat, lng; public Site[] sites; public Zone[] zones; }
@@ -16,93 +17,78 @@ namespace Strife
         [Serializable] public class Zone { public string id; public Point[] points; }
         [Serializable] public class Point { public double lat, lon; }
 
-        const float ReachMeters = 60; // matches ReachMeters in the server's rules
-
         public MapboxMapBehaviour Map;
         public ShiftMapForDistance Recenter;
         public TextAsset AreaFile;
-        public Material CityMaterial, BlockMaterial, ZoneMaterial;
+        public Material PieceMaterial;
+        [Tooltip("Made-up owners, to see how held land looks before the server is connected.")] public bool Demo;
+
+        static readonly Color32[] Teams = { new(226, 74, 60, 255), new(48, 128, 214, 255), new(244, 178, 44, 255) };
+        static readonly Color32 Nobody = new(250, 244, 230, 0);
 
         readonly List<(Transform label, TextMesh text, bool city)> labels = new();
         Area area;
+        Territory territory;
         Transform root;
 
         void Awake()
         {
             area = JsonUtility.FromJson<Area>(AreaFile.text);
-            Map.Initialized += _ => Draw();
+            Map.Initialized += _ =>
+            {
+                territory = new Territory(Array.ConvertAll(area.zones, z => Array.ConvertAll(z.points, p => (p.lat, p.lon))));
+                var colors = new Color32[area.zones.Length];
+                for (var i = 0; i < colors.Length; i++) colors[i] = OwnerOf(i);
+                territory.Paint(colors);
+                Draw();
+            };
             Recenter.OnRecentered += _ => Draw();
         }
 
-        Vector3 Place(double lat, double lng) =>
-            Map.MapboxMap.MapInformation.ConvertLatLngToPosition(new LatitudeLongitude(lat, lng));
+        Color32 OwnerOf(int zone) => Demo && zone >= 0 && zone % 4 < 3 ? Teams[zone % 4] : Nobody;
 
         void Draw()
         {
+            var map = Map.MapboxMap.MapInformation;
+            territory.Place(map);
             if (root != null) Destroy(root.gameObject);
             labels.Clear();
             root = new GameObject(area.name).transform;
             root.SetParent(Map.UnityContext.MapRoot, false);
             // The map uses Web Mercator, which stretches distances away from the equator.
-            var meter = 1f / (Mathf.Cos((float)area.lat * Mathf.Deg2Rad) * Map.MapboxMap.MapInformation.Scale);
-
-            foreach (var z in area.zones)
+            var meter = 1f / (Mathf.Cos((float)area.lat * Mathf.Deg2Rad) * map.Scale);
+            foreach (var s in area.sites)
             {
-                var points = Array.ConvertAll(z.points, p => Place(p.lat, p.lon) + Vector3.up * meter * 3);
-                Line("Zone " + z.id, root, points, ZoneMaterial, 5 * meter);
+                var site = new GameObject(s.name, typeof(MeshFilter), typeof(MeshRenderer)).transform;
+                site.SetParent(root, false);
+                site.localPosition = map.ConvertLatLngToPosition(new LatitudeLongitude(s.lat, s.lng));
+                site.localRotation = Quaternion.Euler(0, 25, 0);
+                site.localScale = Vector3.one * meter * (s.city ? 1.35f : 1.5f);
+                var owner = OwnerOf(Array.FindIndex(area.zones, z => Inside(z.points, s)));
+                site.GetComponent<MeshFilter>().sharedMesh = PlantMeshes.Marker(s.city, owner.a == 0 ? new Color32(250, 244, 230, 255) : owner);
+                site.GetComponent<MeshRenderer>().sharedMaterial = PieceMaterial;
+
+                var label = new GameObject("Label").transform;
+                label.SetParent(site, false);
+                label.localPosition = Vector3.up * (s.city ? 45 : 16);
+                label.localScale = Vector3.one / site.localScale.x;
+                var text = label.gameObject.AddComponent<TextMesh>();
+                text.text = s.name;
+                text.fontSize = 80;
+                text.fontStyle = FontStyle.Bold;
+                text.anchor = TextAnchor.LowerCenter;
+                text.color = new Color32(58, 44, 36, 255);
+                labels.Add((label, text, s.city));
             }
-            foreach (var s in area.sites) AddSite(s, meter);
         }
 
-        void AddSite(Site s, float meter)
+        static bool Inside(Point[] ring, Site s)
         {
-            var site = new GameObject(s.name).transform;
-            site.SetParent(root, false);
-            site.localPosition = Place(s.lat, s.lng);
-            var material = s.city ? CityMaterial : BlockMaterial;
-            float height = (s.city ? 90 : 30) * meter, width = (s.city ? 16 : 9) * meter;
-
-            var pillar = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            Destroy(pillar.GetComponent<Collider>());
-            pillar.transform.SetParent(site, false);
-            pillar.transform.localScale = new Vector3(width, height / 2, width); // cylinders are 2 units tall
-            pillar.transform.localPosition = Vector3.up * height / 2;
-            pillar.GetComponent<Renderer>().sharedMaterial = material;
-
-            var ring = new Vector3[48];
-            for (var i = 0; i < ring.Length; i++)
-            {
-                var a = i * 2 * Mathf.PI / ring.Length;
-                ring[i] = new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a)) * ReachMeters * meter + Vector3.up * meter * 2;
-            }
-            Line("Reach", site, ring, material, 2.5f * meter);
-
-            var label = new GameObject("Label").transform;
-            label.SetParent(site, false);
-            label.localPosition = Vector3.up * (height + 14 * meter);
-            var text = label.gameObject.AddComponent<TextMesh>();
-            text.text = s.name;
-            text.fontSize = 64;
-            text.anchor = TextAnchor.LowerCenter;
-            text.alignment = TextAlignment.Center;
-            text.color = s.city ? new Color(1, .83f, .45f) : Color.white;
-            labels.Add((label, text, s.city));
-        }
-
-        static void Line(string name, Transform parent, Vector3[] points, Material material, float width)
-        {
-            var line = new GameObject(name).AddComponent<LineRenderer>();
-            line.transform.SetParent(parent, false);
-            line.transform.localRotation = Quaternion.Euler(90, 0, 0); // lie flat on the ground
-            line.alignment = LineAlignment.TransformZ;
-            line.useWorldSpace = false;
-            line.loop = true;
-            line.numCornerVertices = 2;
-            line.widthMultiplier = width;
-            line.sharedMaterial = material;
-            line.positionCount = points.Length;
-            var flat = Quaternion.Inverse(line.transform.localRotation);
-            for (var i = 0; i < points.Length; i++) line.SetPosition(i, flat * points[i]);
+            var inside = false;
+            for (int i = 0, j = ring.Length - 1; i < ring.Length; j = i++)
+                if (ring[i].lat > s.lat != ring[j].lat > s.lat && s.lng < (ring[j].lon - ring[i].lon) * (s.lat - ring[i].lat) / (ring[j].lat - ring[i].lat) + ring[i].lon)
+                    inside = !inside;
+            return inside;
         }
 
         // Labels keep a steady size on screen, and small ones hide when far away.
@@ -110,14 +96,16 @@ namespace Strife
         {
             var cam = Camera.main;
             if (cam == null) return;
+            var night = Shader.GetGlobalFloat("_Night");
             foreach (var (label, text, city) in labels)
             {
                 var distance = Vector3.Distance(cam.transform.position, label.position);
-                var visible = distance < (city ? 5000 : 700);
+                var visible = distance < (city ? 9000 : 1100);
                 if (label.gameObject.activeSelf != visible) label.gameObject.SetActive(visible);
                 if (!visible) continue;
                 label.rotation = cam.transform.rotation;
-                text.characterSize = distance * (city ? .0042f : .0032f);
+                text.characterSize = distance * (city ? .0019f : .0015f);
+                text.color = Color.Lerp(new Color32(58, 44, 36, 255), new Color32(255, 240, 214, 255), night * 2);
             }
         }
     }

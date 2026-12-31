@@ -7,8 +7,8 @@ namespace Strife
     public class OrbitCamera : MonoBehaviour
     {
         public Transform Target;
-        public float Distance = 420, Heading;
-        const float Near = 90, Far = 4000;
+        public float Distance = 620, Heading = 20;
+        const float Near = 160, Far = 7000;
         float shown;
         bool dragging;
 
@@ -36,7 +36,7 @@ namespace Strife
             shown = Mathf.Lerp(shown, Distance, 1 - Mathf.Exp(-12 * Time.deltaTime));
 
             var zoom = Mathf.InverseLerp(Mathf.Log(Near), Mathf.Log(Far), Mathf.Log(shown));
-            var turn = Quaternion.Euler(Mathf.Lerp(28, 80, zoom), Heading, 0);
+            var turn = Quaternion.Euler(Mathf.Lerp(26, 68, zoom), Heading, 0);
             transform.SetPositionAndRotation(Target.position + turn * Vector3.back * shown, turn);
         }
     }
