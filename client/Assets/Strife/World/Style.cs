@@ -10,6 +10,8 @@ namespace Strife.World
         public enum Look { Miniature, Board, Workshop }
 
         const string Key = "look";
+        /// Whether players can switch between looks in the app.
+        public static readonly bool Picker = false;
 
         public static Look Now { get; private set; } = Look.Workshop;
         /// Simple pieces that pop up from a board, whether painted or carved.
@@ -22,7 +24,8 @@ namespace Strife.World
         static void Load()
         {
             var asked = Environment.GetEnvironmentVariable("STRIFE_LOOK");
-            if (string.IsNullOrEmpty(asked)) asked = PlayerPrefs.GetString(Key, "");
+            // Only a choice made with the picker counts, and that is hidden for now.
+            if (string.IsNullOrEmpty(asked) && Picker) asked = PlayerPrefs.GetString(Key, "");
             Now = Enum.TryParse<Look>(asked, true, out var look) ? look : Look.Workshop;
             Rise(0);
         }

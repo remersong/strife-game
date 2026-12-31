@@ -33,6 +33,7 @@ namespace Strife
             visiting = PlayerPrefs.GetInt(VisitKey, 1) == 1;
             Location.LocationProviderType = visiting ? LocationProviderType.StaticLocationProvider : LocationProviderType.UnityLocationProvider;
             ButtonLabel.text = visiting ? "Go to my location" : "Go to " + AreaName;
+            SwitchLook.gameObject.SetActive(Style.Picker);
             LookLabel.text = Style.Name;
             SwitchLook.onClick.AddListener(() =>
             {
