@@ -7,29 +7,51 @@ namespace Strife.World
     /// The scenery of one map tile.
     public class TileView : MonoBehaviour
     {
+        const int Side = 10; // props are kept in this many squares each way, so only those in sight are drawn
         const int Batch = 500;
-        const float PlantRange = 2600;
 
+        public static bool ShowPlants = true;
+        public static readonly List<TileView> All = new();
+
+        class Group { public Prop kind; public Vector3 center; public Matrix4x4[] local, world; public Bounds bounds; public bool placed; }
+
+        static readonly Plane[] planes = new Plane[6];
         readonly List<Mesh> made = new();
-        readonly List<(Mesh mesh, Matrix4x4[] local, Matrix4x4[] world)> plants = new();
-        RenderParams plantParams;
+        readonly List<Group> groups = new();
+        MiniatureMap look;
+        float width;
 
-        public void Show(TileMesher tile, Material ground, Material buildings, Material water, Material plant, Mesh[] plantMeshes)
+        public List<(List<Vector3> line, float half)> Streets { get; private set; }
+        public List<Vector3> Moorings { get; private set; }
+
+        void OnEnable() => All.Add(this);
+        void OnDisable() => All.Remove(this);
+
+        public void Show(TileMesher tile, float size, MiniatureMap from)
         {
-            Part("Ground", tile.Ground, ground, ShadowCastingMode.Off);
-            Part("Buildings", tile.Buildings, buildings, ShadowCastingMode.On);
-            Part("Water", tile.Water, water, ShadowCastingMode.Off);
-            plantParams = new RenderParams(plant) { shadowCastingMode = ShadowCastingMode.On, receiveShadows = true };
-            for (var kind = 0; kind < plantMeshes.Length; kind++)
+            (look, width, Streets, Moorings) = (from, size, tile.Streets, tile.Moorings);
+            Part("Ground", tile.Ground, look.GroundMaterial, ShadowCastingMode.Off);
+            Part("Buildings", tile.Buildings, look.BuildingMaterial, ShadowCastingMode.On);
+            Part("Water", tile.Water, look.WaterMaterial, ShadowCastingMode.Off);
+
+            var sorted = new Dictionary<int, List<Matrix4x4>>();
+            foreach (var p in tile.Props)
             {
-                var all = tile.Plants.FindAll(p => (int)p.kind == kind);
-                for (var from = 0; from < all.Count; from += Batch)
-                {
-                    var local = all.GetRange(from, Mathf.Min(Batch, all.Count - from))
-                        .ConvertAll(p => Matrix4x4.TRS(p.at, Quaternion.Euler(0, p.turn, 0), Vector3.one * p.size)).ToArray();
-                    plants.Add((plantMeshes[kind], local, new Matrix4x4[local.Length]));
-                }
+                int x = Mathf.Clamp((int)(p.at.x / size * Side), 0, Side - 1), y = Mathf.Clamp((int)(-p.at.z / size * Side), 0, Side - 1);
+                var key = ((int)p.kind * Side + y) * Side + x;
+                if (!sorted.TryGetValue(key, out var list)) sorted[key] = list = new();
+                list.Add(Matrix4x4.TRS(p.at, Quaternion.Euler(0, p.turn, 0), Vector3.one * p.size));
             }
+            foreach (var (key, list) in sorted)
+                for (var i = 0; i < list.Count; i += Batch)
+                {
+                    var local = list.GetRange(i, Mathf.Min(Batch, list.Count - i)).ToArray();
+                    groups.Add(new Group
+                    {
+                        kind = (Prop)(key / (Side * Side)), local = local, world = new Matrix4x4[local.Length],
+                        center = new Vector3(key % Side + .5f, 0, -(key / Side % Side) - .5f) * size / Side,
+                    });
+                }
         }
 
         void Part(string label, MeshBuffer buffer, Material material, ShadowCastingMode shadows)
@@ -49,18 +71,44 @@ namespace Strife.World
         {
             transform.localPosition = position;
             transform.localScale = Vector3.one * scale;
-            var toWorld = transform.localToWorldMatrix;
-            foreach (var (_, local, world) in plants)
-                for (var i = 0; i < local.Length; i++) world[i] = toWorld * local[i];
-            var size = 1300 * scale;
-            plantParams.worldBounds = new Bounds(transform.TransformPoint(new Vector3(size / 2, 0, -size / 2)), new Vector3(size, 100, size));
+            var square = width / Side * scale;
+            foreach (var g in groups)
+            {
+                g.placed = false;
+                g.bounds = new Bounds(transform.TransformPoint(g.center) + Vector3.down * 120, new Vector3(square + 12, 300, square + 12));
+            }
         }
 
         void Update()
         {
-            var cam = Camera.main;
-            if (cam == null || plantParams.worldBounds.SqrDistance(cam.transform.position) > PlantRange * PlantRange) return;
-            foreach (var (mesh, _, world) in plants) Graphics.RenderMeshInstanced(plantParams, mesh, 0, world);
+            if (!ShowPlants || Horizon.Camera == null) return;
+            var eye = Horizon.Camera.transform.position;
+            var reach = 560 + Horizon.Distance * 1.9f;
+            GeometryUtility.CalculateFrustumPlanes(Horizon.Camera, planes);
+            var night = Shader.GetGlobalFloat("_Night");
+            foreach (var g in groups)
+            {
+                var kind = look.Props[(int)g.kind];
+                var away = Mathf.Sqrt(g.bounds.SqrDistance(eye));
+                var near = away < kind.nearRange;
+                var mesh = near ? kind.near : kind.far;
+                if (mesh == null || !near && away > reach * kind.farRange) continue;
+                // Sending things to be drawn costs time even if they turn out to be out of sight.
+                var seen = GeometryUtility.TestPlanesAABB(planes, g.bounds);
+                if (!seen && !(kind.shadow && away < 160)) continue;
+                if (!g.placed)
+                {
+                    var toWorld = transform.localToWorldMatrix;
+                    for (var i = 0; i < g.local.Length; i++) g.world[i] = toWorld * g.local[i];
+                    g.placed = true;
+                }
+                if (seen) Graphics.RenderMeshInstanced(new RenderParams(kind.leafy ? look.PlantMaterial : look.PieceMaterial) { worldBounds = g.bounds, receiveShadows = true, shadowCastingMode = ShadowCastingMode.Off }, mesh, 0, g.world);
+                // The simple shape is plenty for a shadow.
+                if (kind.shadow && away < 480)
+                    Graphics.RenderMeshInstanced(new RenderParams(look.PlantMaterial) { worldBounds = g.bounds, shadowCastingMode = ShadowCastingMode.ShadowsOnly }, kind.far, 0, g.world);
+                if (g.kind == Prop.Lamp && night > .05f)
+                    Graphics.RenderMeshInstanced(new RenderParams(look.GlowMaterial) { worldBounds = g.bounds }, look.LampGlow, 0, g.world);
+            }
         }
 
         void OnDestroy()

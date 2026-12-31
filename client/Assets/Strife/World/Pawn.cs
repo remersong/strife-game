@@ -2,19 +2,35 @@ using UnityEngine;
 
 namespace Strife.World
 {
-    /// The player's game piece. Glides after the position the map reports.
+    /// The player's game piece, and the ring showing how far they can act.
     public class Pawn : MonoBehaviour
     {
+        const float Reach = 60; // matches ReachMeters in the server's rules
+
         public Transform Follow;
-        public Material Material;
+        public Material Material, RingMaterial;
+        Transform ring;
 
         void Start()
         {
-            gameObject.AddComponent<MeshFilter>().sharedMesh = PlantMeshes.Pawn(new Color32(255, 250, 240, 255));
-            gameObject.AddComponent<MeshRenderer>().sharedMaterial = Material;
-            transform.localScale = Vector3.one * 1.9f;
+            Show(gameObject, Models.Pawn(new Color32(255, 250, 240, 255)), Material);
+            transform.localScale = Vector3.one * 1.25f;
+            ring = new GameObject("Reach").transform;
+            Show(ring.gameObject, Models.Patch(), RingMaterial);
         }
 
-        void LateUpdate() => transform.position = Follow.position;
+        static void Show(GameObject on, Mesh mesh, Material material)
+        {
+            on.AddComponent<MeshFilter>().sharedMesh = mesh;
+            on.AddComponent<MeshRenderer>().sharedMaterial = material;
+        }
+
+        void LateUpdate()
+        {
+            transform.position = Follow.position;
+            var stretch = 1 / Mathf.Cos(Sky.Here * Mathf.Deg2Rad);
+            ring.position = Follow.position + Vector3.up * .8f;
+            ring.localScale = new Vector3(Reach * stretch, 1, Reach * stretch);
+        }
     }
 }

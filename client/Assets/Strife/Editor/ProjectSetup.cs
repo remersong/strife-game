@@ -57,6 +57,7 @@ namespace Strife.Editor
         {
             PlayerSettings.companyName = "Strife";
             PlayerSettings.productName = "Strife";
+            PlayerSettings.enableFrameTimingStats = true;
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.iOS, "com.playstrife.app");
             PlayerSettings.iOS.targetOSVersionString = "16.0";
             PlayerSettings.iOS.locationUsageDescription = "Strife shows you on the map and lets you act at places you are near.";
@@ -75,9 +76,9 @@ namespace Strife.Editor
                 AssetDatabase.CreateAsset(pipeline, path);
             }
             pipeline.msaaSampleCount = 4;
-            pipeline.shadowDistance = 1800;
-            pipeline.shadowCascadeCount = 3;
-            pipeline.mainLightShadowmapResolution = 4096;
+            pipeline.shadowDistance = 700;
+            pipeline.shadowCascadeCount = 2;
+            pipeline.mainLightShadowmapResolution = 2048;
             pipeline.supportsHDR = true;
             var pipelineFields = new SerializedObject(pipeline);
             pipelineFields.FindProperty("m_SoftShadowsSupported").boolValue = true;
@@ -145,7 +146,7 @@ namespace Strife.Editor
             var bloom = Add<Bloom>();
             (bloom.threshold.value, bloom.intensity.value, bloom.scatter.value) = (1.05f, .55f, .6f);
             var color = Add<ColorAdjustments>();
-            (color.postExposure.value, color.contrast.value, color.saturation.value) = (.12f, 9, 12);
+            (color.postExposure.value, color.contrast.value, color.saturation.value) = (.05f, 7, 3);
             var vignette = Add<Vignette>();
             (vignette.intensity.value, vignette.smoothness.value) = (.2f, .5f);
             return profile;
@@ -177,7 +178,11 @@ namespace Strife.Editor
             world.BuildingMaterial = Paint("Building", "Strife/Miniature", "_KIND_BUILDING");
             world.WaterMaterial = Paint("Water", "Strife/Miniature", "_KIND_WATER");
             world.PlantMaterial = Paint("Plant", "Strife/Miniature", "_KIND_PLANT");
-            var pieces = Paint("Piece", "Strife/Miniature", "_KIND_PIECE");
+            var pieces = world.PieceMaterial = Paint("Piece", "Strife/Miniature", "_KIND_PIECE");
+            world.GlowMaterial = Paint("Glow", "Strife/Glow");
+            var life = map.gameObject.AddComponent<Life>();
+            life.Look = world;
+            life.Around = player;
             var hidden = new SerializedObject(map);
             hidden.FindProperty("_tileCreatorBehaviour").objectReferenceValue = null;
             hidden.FindProperty("_defaultTileMaterial").objectReferenceValue = Paint("Nothing", "Strife/Nothing");
@@ -201,14 +206,14 @@ namespace Strife.Editor
             var camera = Find("MapCamera").GetComponent<Camera>();
             camera.transform.SetParent(null);
             camera.tag = "MainCamera";
-            camera.fieldOfView = 26; // a long lens makes the world look small
-            camera.nearClipPlane = 20;
+            camera.fieldOfView = 40;
+            camera.nearClipPlane = 8;
             camera.farClipPlane = 14000;
             var cameraData = camera.GetUniversalAdditionalCameraData();
             cameraData.renderPostProcessing = true;
             cameraData.renderShadows = true;
-            camera.clearFlags = CameraClearFlags.SolidColor;
-            camera.backgroundColor = new Color(.05f, .06f, .08f);
+            camera.clearFlags = CameraClearFlags.Skybox;
+            RenderSettings.skybox = Paint("Sky", "Strife/Sky");
             camera.gameObject.AddComponent<OrbitCamera>().Target = player;
             recenter.TransformsToShift = recenter.TransformsToShift.Where(t => t != null && t.name != "CameraRoot").ToArray();
             foreach (var name in new[] { "CameraRoot", "Plane", "Minimap", "Infobox1", "Loading screen", "MaxRange", "Quad (1)", "Sphere" })
@@ -225,6 +230,7 @@ namespace Strife.Editor
             var pawn = new GameObject("Player").AddComponent<Pawn>();
             pawn.Follow = player;
             pawn.Material = pieces;
+            pawn.RingMaterial = Paint("Ring", "Strife/Glow", "_RING");
             foreach (var part in player.GetComponentsInChildren<Renderer>(true)) part.enabled = false;
 
             AddHud(map, locations, area.name);
@@ -295,7 +301,7 @@ namespace Strife.Editor
     public static class Preview
     {
         const string Key = "strife-preview";
-static readonly (float distance, float heading, float hour)[] Shots = { (620, 20, 16.4f), (2600, 20, 10), (5200, 0, 15), (760, 200, 20.5f) };
+static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (3200, 0, 11), (210, 200, 20.5f) };
         static double next;
         static int shot;
 

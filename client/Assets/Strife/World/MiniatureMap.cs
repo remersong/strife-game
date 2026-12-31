@@ -21,15 +21,19 @@ namespace Strife.World
     /// caches the raw tiles; everything visible is ours.
     public class MiniatureMap : ModuleConstructorScript
     {
-        public Material GroundMaterial, BuildingMaterial, WaterMaterial, PlantMaterial;
+        public Material GroundMaterial, BuildingMaterial, WaterMaterial, PlantMaterial, PieceMaterial, GlowMaterial;
         public VectorModuleSettings Settings = new();
-        Mesh[] plants;
+        public Models.Look[] Props { get; private set; }
+        public Mesh Patch { get; private set; }
+        public Mesh LampGlow { get; private set; }
 
         public override ILayerModule ModuleImplementation { get; protected set; }
 
         public override ILayerModule ConstructModule(MapService service, IMapInformation map, UnityContext context)
         {
-            plants = PlantMeshes.All();
+            Props = Models.Props();
+            Patch = Models.Patch();
+            LampGlow = Models.Patch(12, new Vector3(0, .3f, 1));
             Settings.DataSettings.TilesetId = MapboxDefaultVector.GetParameters(VectorSourceType.MapboxStreetsV8).Id;
             return ModuleImplementation = new Module(this, map, service.GetVectorSource(Settings.DataSettings), context);
         }
@@ -97,7 +101,7 @@ namespace Strife.World
                 UnregisterTile(id);
                 var view = new GameObject($"Tile {id}").AddComponent<TileView>();
                 view.transform.SetParent(context.MapRoot, false);
-                view.Show(mesher, owner.GroundMaterial, owner.BuildingMaterial, owner.WaterMaterial, owner.PlantMaterial, owner.plants);
+                view.Show(mesher, 40075016.68557849f / (1 << id.Z), owner);
                 views[id] = view;
                 UpdateForView(id, map);
             }

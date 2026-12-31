@@ -7,25 +7,33 @@ namespace Strife.World
     public class Sky : MonoBehaviour
     {
         public Light Sun;
+        public static float Here { get; private set; }
         public double Latitude = 34.07, Longitude = -118.26;
         [Tooltip("Local solar hour to show, or below 0 for the real time.")] public float Hour = -1;
 
-        struct Look { public float height; public Color sun, top, side, haze; public float power, night; }
+        struct Look { public float height; public Color sun, top, side, haze, zenith; public float power, night; }
 
         static Color C(int hex) => new Color32((byte)(hex >> 16), (byte)(hex >> 8), (byte)hex, 255);
 
         // By the sun's height in degrees.
         static readonly Look[] Looks =
         {
-            new() { height = -12, sun = C(0x9DB6F2), power = .8f, top = C(0x5A70AE), side = C(0x3E4C80), haze = C(0x26315C), night = 1 },
-            new() { height = -3, sun = C(0xC79BC4), power = .5f, top = C(0x7468A0), side = C(0x6A527C), haze = C(0x8C6690), night = .85f },
-            new() { height = 4, sun = C(0xFFB26E), power = 1.5f, top = C(0xA9A6C8), side = C(0xA8949C), haze = C(0xF2B58C), night = .3f },
-            new() { height = 18, sun = C(0xFFEACC), power = 1.95f, top = C(0xA9B9D6), side = C(0x9C9C9A), haze = C(0xEFE0C8), night = 0 },
-            new() { height = 50, sun = C(0xFFF0D2), power = 2f, top = C(0xB4C8E2), side = C(0xA29D92), haze = C(0xDCE6EA), night = 0 },
+            new() { height = -12, sun = C(0xA6BCF5), power = .85f, top = C(0x6478B8), side = C(0x465488), haze = C(0x3A4678), zenith = C(0x141B40), night = 1 },
+            new() { height = -3, sun = C(0xD0A6CC), power = .7f, top = C(0x8478B0), side = C(0x72608C), haze = C(0xC08CA0), zenith = C(0x3E447E), night = .8f },
+            new() { height = 4, sun = C(0xFFB978), power = 1.2f, top = C(0xB2B0D0), side = C(0xAE9CA4), haze = C(0xFFCDA2), zenith = C(0x7E9CCC), night = .25f },
+            new() { height = 18, sun = C(0xFFE9C8), power = 1.32f, top = C(0xBCD0EA), side = C(0xB2B0A8), haze = C(0xDCEAEE), zenith = C(0x72B2E4), night = 0 },
+            new() { height = 50, sun = C(0xFFF4DE), power = 1.36f, top = C(0xC4DAF0), side = C(0xB6B4AC), haze = C(0xD2E9F4), zenith = C(0x5CA8E6), night = 0 },
         };
+
+        void Awake()
+        {
+            Shader.SetGlobalTexture("_WorldNoise", Textures.Noise());
+            Shader.SetGlobalTexture("_Leaves", Textures.Leaves());
+        }
 
         void Update()
         {
+            Here = (float)Latitude;
             var now = DateTime.UtcNow;
             var solar = Hour >= 0 ? Hour : (now.TimeOfDay.TotalHours + Longitude / 15 + 48) % 24;
             var tilt = -23.44 * Math.Cos(2 * Math.PI * (now.DayOfYear + 10) / 365.0) * Math.PI / 180;
@@ -43,7 +51,7 @@ namespace Strife.World
             // After dark the moon lights from where the sun would be, never from below
             // or so low that shadows run forever.
             var flat = new Vector3((float)east, 0, (float)north).normalized;
-            var shown = Mathf.Clamp(Mathf.Abs(height), 24, 58) * Mathf.Deg2Rad;
+            var shown = Mathf.Clamp(Mathf.Abs(height), 28, 58) * Mathf.Deg2Rad;
             Sun.transform.rotation = Quaternion.LookRotation(-(flat * Mathf.Cos(shown) + Vector3.up * Mathf.Sin(shown)));
             Sun.color = Color.Lerp(a.sun, b.sun, t);
             Sun.intensity = Mathf.Lerp(a.power, b.power, t);
@@ -52,7 +60,7 @@ namespace Strife.World
             Shader.SetGlobalColor("_AmbientSide", Color.Lerp(a.side, b.side, t));
             Shader.SetGlobalColor("_Haze", haze);
             Shader.SetGlobalFloat("_Night", Mathf.Lerp(a.night, b.night, t));
-            if (Camera.main != null) Camera.main.backgroundColor = haze;
+            Shader.SetGlobalColor("_Zenith", Color.Lerp(a.zenith, b.zenith, t));
         }
     }
 }

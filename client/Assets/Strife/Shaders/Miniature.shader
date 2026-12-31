@@ -1,8 +1,8 @@
-// Everything in the world is drawn with this: painted clay under real light.
+// Everything solid in the world is drawn with this.
 // UV0 holds, for buildings: meters along the wall, height, a random number,
-// and 1 for houses, 2 for bigger buildings, 0 for roofs. For roads: meters
-// from the center line, meters along, and the markings. For grass and plants,
-// w is 1.
+// and 1 for houses, 2 for bigger buildings, 3 for roofs, 0 for the rest. For
+// roads: meters from the center line, meters along, and the markings. For
+// grass, w is 1, and for bare land 0.5. For models, see Models.cs.
 Shader "Strife/Miniature"
 {
     SubShader
@@ -12,8 +12,9 @@ Shader "Strife/Miniature"
         HLSLINCLUDE
         #pragma target 3.5
         #pragma multi_compile_instancing
+        #pragma instancing_options assumeuniformscaling
         #pragma shader_feature_local _KIND_GROUND _KIND_BUILDING _KIND_WATER _KIND_PLANT _KIND_PIECE
-        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+        #include "World.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
@@ -30,8 +31,8 @@ Shader "Strife/Miniature"
         {
             float3 p = TransformObjectToWorld(v.position.xyz);
             #if _KIND_PLANT
-            float lean = v.data.w * v.position.y * 0.012;
-            p.xz += lean * float2(sin(_Time.y * 1.3 + p.x * 0.07), cos(_Time.y * 1.1 + p.z * 0.06));
+            float lean = min(v.position.y, 8) * 0.028;
+            p.xz += lean * float2(sin(_Time.y * 1.4 + p.x * 0.09 + p.z * 0.03), cos(_Time.y * 1.1 + p.z * 0.08));
             #endif
             return p;
         }
@@ -51,9 +52,9 @@ Shader "Strife/Miniature"
 
             TEXTURE2D(_ZoneOwners); SAMPLER(sampler_ZoneOwners);
             TEXTURE2D(_ZoneBorders); SAMPLER(sampler_ZoneBorders);
+            TEXTURE2D(_Leaves); SAMPLER(sampler_Leaves);
             float4 _ZoneFrame;
-            float _ZoneReach, _Night;
-            half4 _AmbientTop, _AmbientSide, _Haze;
+            float _ZoneReach;
 
             struct Varyings
             {
@@ -62,7 +63,7 @@ Shader "Strife/Miniature"
                 half3 normal : TEXCOORD1;
                 half4 color : COLOR;
                 float4 data : TEXCOORD2;
-                half tint : TEXCOORD3;
+                half2 extra : TEXCOORD3; // plants: a random number, and height
             };
 
             Varyings Vert(Attributes v)
@@ -70,128 +71,169 @@ Shader "Strife/Miniature"
                 UNITY_SETUP_INSTANCE_ID(v);
                 Varyings o;
                 o.world = WorldPosition(v);
-                o.clip = TransformWorldToHClip(o.world);
+                o.clip = TransformWorldToHClip(Bend(o.world));
                 o.normal = TransformObjectToWorldNormal(v.normal);
                 o.color = v.color;
                 o.data = v.data;
-                o.tint = 0;
+                o.extra = 0;
                 #if _KIND_PLANT
                 float3 root = TransformObjectToWorld(float3(0, 0, 0));
-                o.tint = frac(sin(dot(root.xz, float2(12.9, 78.2))) * 437.5) - 0.5;
-                o.data.y = v.position.y;
+                o.extra = half2(frac(sin(dot(root.xz, float2(12.9, 78.2))) * 437.5) - 0.5, v.position.y);
                 #endif
                 return o;
             }
 
             float Hash(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
-            float Noise(float2 p)
-            {
-                float2 i = floor(p), f = frac(p);
-                f = f * f * (3 - 2 * f);
-                return lerp(lerp(Hash(i), Hash(i + float2(1, 0)), f.x), lerp(Hash(i + float2(0, 1)), Hash(i + 1), f.x), f.y);
-            }
 
             half4 Frag(Varyings i, bool front : SV_IsFrontFace) : SV_Target
             {
-                float3 normal = normalize(i.normal);
-                float3 view = normalize(_WorldSpaceCameraPos - i.world);
-                float away = distance(_WorldSpaceCameraPos, i.world);
-                half3 albedo = i.color.rgb * i.color.rgb * (i.color.rgb * 0.305306 + 0.682171) + 0.012522878 * i.color.rgb;
+                half3 normal = normalize(i.normal);
+                float3 toEye = _WorldSpaceCameraPos - i.world;
+                float away = length(toEye);
+
+                #if _KIND_BUILDING || _KIND_PLANT
+                // Cut open whatever stands between the player and the camera, like a dollhouse.
+                float3 player = float3(_Horizon.x, 4, _Horizon.y), sight = _WorldSpaceCameraPos - player;
+                float along = saturate(dot(i.world - player, sight) / dot(sight, sight));
+                float off = distance(i.world, player + sight * along) - lerp(15, 7, along);
+                if (i.world.y > 0.7 && _Horizon.w < 0.5)
+                    clip(off - frac(52.9829 * frac(dot(floor(i.clip.xy), float2(0.06711, 0.00584)))) * 3);
+                #endif
+                half3 view = toEye / away;
+                half3 albedo = i.color.rgb * (i.color.rgb * (i.color.rgb * 0.305306 + 0.682171) + 0.012522878);
                 half3 glow = 0;
-                half shine = 0, ground = 1;
-
-                #if _KIND_GROUND
-                float grain = Noise(i.world.xz * 0.09) * 0.6 + Noise(i.world.xz * 0.6) * 0.4;
-                albedo *= lerp(0.95, 1.05, grain) * lerp(1, lerp(0.86, 1.1, Noise(i.world.xz * 0.03)), i.data.w);
-                if (i.data.w > 0.4 && i.data.w < 0.6) // yards: patches of lawn on bare land
-                    albedo = lerp(albedo, half3(0.36, 0.47, 0.17), smoothstep(0.38, 0.62, Noise(i.world.xz * 0.045 + 40) * 0.75 + Noise(i.world.xz * 0.2) * 0.25) * 0.7);
-                float mark = round(i.data.z);
-                float soft = fwidth(i.data.x) + 0.02;
-                if (mark == 1 || mark == 2)
-                {
-                    float lane = mark == 1 ? abs(i.data.x) : abs(abs(i.data.x) - 3.2);
-                    float dash = step(frac(i.data.y / 9), mark == 1 ? 0.55 : 0.4);
-                    float paint = (1 - smoothstep(0.14, 0.14 + soft, lane)) * dash;
-                    if (mark == 2) paint = max(paint, 1 - smoothstep(0.16, 0.16 + soft, abs(i.data.x)));
-                    albedo = lerp(albedo, half3(0.92, 0.86, 0.70), paint * 0.75 * saturate(1.5 - away / 900));
-                }
-                else if (mark == 3) albedo *= lerp(1, step(0.4, frac(i.data.y / 1.4)) * 0.35 + 0.75, saturate(1.5 - away / 500));
-                #endif
-
-                #if _KIND_BUILDING
-                // Darker near the ground, as in a real corner.
-                albedo *= lerp(0.72, 1, saturate(i.data.y / 7));
-                if (i.data.w > 0.5)
-                {
-                    float2 cell = float2(i.data.x / (i.data.w > 1.5 ? 2.6 : 3.4), (i.data.y - 0.6) / 3.1);
-                    float2 at = frac(cell), edge = fwidth(cell) + 0.01;
-                    float2 box = smoothstep(0.24 - edge, 0.24 + edge, at) * (1 - smoothstep(0.76 - edge, 0.76 + edge, at));
-                    float pane = box.x * box.y * step(0, cell.y) * saturate(2.2 - max(edge.x, edge.y) * 3);
-                    float pick = Hash(floor(cell) + floor(i.data.z * 900));
-                    albedo = lerp(albedo, half3(0.10, 0.14, 0.18), pane * 0.72);
-                    shine = pane * 0.6;
-                    glow = pane * step(1 - 0.55 * _Night, pick) * _Night * lerp(half3(1, 0.55, 0.2), half3(1, 0.78, 0.45), frac(pick * 7)) * 2.3;
-                }
-                #endif
-
-                #if _KIND_WATER
-                float2 w = i.world.xz;
-                float2 ripple = float2(Noise(w * 0.22 + _Time.y * 0.35) - Noise(w * 0.22 + 17 - _Time.y * 0.3), Noise(w * 0.3 - _Time.y * 0.32 + 5) - Noise(w * 0.3 + 31 + _Time.y * 0.28));
-                normal = normalize(float3(ripple.x * 0.22, 1, ripple.y * 0.22));
-                albedo = lerp(half3(0.05, 0.30, 0.36), half3(0.12, 0.46, 0.48), Noise(w * 0.02 + 3));
-                shine = 1;
-                #endif
+                half shine = 0, through = 0;
 
                 #if _KIND_PLANT
-                albedo *= 1 + i.tint * 0.35;
-                albedo.r *= 1 + i.tint * 0.3;
-                albedo *= lerp(0.62, 1.08, saturate(i.data.y / 6));
-                if (!front) normal = -normal;
+                if (i.data.w > 1.5)
+                {
+                    half4 leaf = SAMPLE_TEXTURE2D(_Leaves, sampler_Leaves, i.data.xy);
+                    clip(leaf.a - 0.42);
+                    albedo *= leaf.r * 1.28;
+                }
+                albedo *= 1 + i.extra.x * half3(0.42, 0.2, 0.25);
+                albedo *= lerp(0.66, 1.06, saturate(i.extra.y / 5));
+                through = 0.35;
                 #endif
 
                 // Who holds this land, and how close its border is.
                 float2 uv = (i.world.xz - _ZoneFrame.xy) * _ZoneFrame.zw;
                 half2 border = SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv, 0).rg;
                 half4 owner = SAMPLE_TEXTURE2D_LOD(_ZoneOwners, sampler_ZoneOwners, uv, 0);
-                float edgeDistance = border.r * _ZoneReach;
+                float edge = border.r * _ZoneReach;
+
                 #if _KIND_GROUND
-                half hold = owner.a * lerp(0.13, 0.6, pow(saturate(1 - edgeDistance / 60), 2));
-                #elif _KIND_WATER
-                half hold = owner.a * 0.08;
-                #elif _KIND_PIECE
-                half hold = 0;
-                #else
-                half hold = owner.a * lerp(0.06, 0.35, pow(saturate(1 - edgeDistance / 60), 2));
-                #endif
-                half gray = dot(albedo, half3(0.3, 0.59, 0.11));
-                #if !_KIND_PIECE
-                albedo = lerp(albedo, owner.rgb * (0.35 + 0.95 * gray), hold);
-                albedo = lerp(lerp(gray, albedo, 0.45) * 0.86, albedo, border.g); // out of play
+                half4 broad = Noise(i.world.xz * 0.0045), fine = Noise(i.world.xz * 0.031);
+                if (i.data.w > 0.4)
+                {
+                    half near = saturate(1.6 - away / 420);
+                    half blades = Noise(i.world.xz * 0.055).b * 0.6 + Noise(i.world.zx * 0.11 + 0.37).b * 0.4;
+                    bool lawn = i.data.w > 0.9;
+                    half3 dry = lawn ? half3(0.50, 0.58, 0.20) : half3(0.72, 0.66, 0.42);
+                    half3 lush = lawn ? half3(0.17, 0.42, 0.10) : half3(0.36, 0.53, 0.20);
+                    albedo = lerp(albedo, dry, smoothstep(0.5, 0.85, broad.r) * 0.5);
+                    albedo = lerp(albedo, lush, smoothstep(0.45, 0.8, fine.g * 0.6 + broad.g * 0.4) * 0.45);
+                    albedo *= 1 + (blades - 0.34) * 0.62 * near;
+                }
+                else albedo *= 0.965 + 0.07 * fine.g;
+                float mark = round(i.data.z);
+                if (mark > 0.5 && away < 1400)
+                {
+                    float soft = fwidth(i.data.x) + 0.02;
+                    if (mark < 2.5)
+                    {
+                        float lane = mark < 1.5 ? abs(i.data.x) : abs(abs(i.data.x) - 3.2);
+                        float paint = (1 - smoothstep(0.13, 0.13 + soft, lane)) * step(frac(i.data.y / 9), mark < 1.5 ? 0.55 : 0.4);
+                        if (mark > 1.5) paint = max(paint, 1 - smoothstep(0.15, 0.15 + soft, abs(i.data.x)));
+                        albedo = lerp(albedo, half3(0.95, 0.92, 0.82), paint * 0.7 * saturate(1.6 - away / 500));
+                    }
+                    else albedo *= lerp(1, step(0.4, frac(i.data.y / 1.5)) * 0.3 + 0.8, saturate(1.5 - away / 400));
+                }
                 #endif
 
-                float4 shadowAt = TransformWorldToShadowCoord(i.world);
-                Light sun = GetMainLight(shadowAt);
-                half clouds = lerp(0.72, 1, smoothstep(0.36, 0.58, Noise(i.world.xz * 0.0022 + _Time.y * 0.012)));
-                half direct = saturate(dot(normal, sun.direction) * 0.88 + 0.12) * sun.shadowAttenuation * clouds;
-                half3 light = sun.color * direct + lerp(_AmbientSide.rgb, _AmbientTop.rgb, normal.y * 0.5 + 0.5) * 0.62;
+                #if _KIND_BUILDING
+                albedo *= lerp(0.8, 1, saturate(i.data.y / 6)); // darker near the ground, as in a real corner
+                if (i.data.w > 2.5)
+                {
+                    half3 painted = owner.rgb * lerp(0.72, 1.12, i.data.z) + 0.05;
+                    albedo = lerp(albedo, painted, owner.a * lerp(0.62, 0.85, _Horizon.w));
+                    albedo *= 0.94 + 0.1 * step(0.5, frac(i.world.y * 1.6)) * saturate(1.5 - away / 260); // rows of tiles
+                }
+                else if (i.data.w > 0.5)
+                {
+                    bool big = i.data.w > 1.5;
+                    float2 cell = float2(i.data.x / (big ? 2.6 : 3.6), (i.data.y - 0.5) / (big ? 3.1 : 2.8));
+                    float2 at = frac(cell) - 0.5, blur = fwidth(cell) + 0.008;
+                    float2 half_ = big ? float2(0.27, 0.3) : float2(0.18, 0.24);
+                    float2 pane2 = 1 - smoothstep(half_ - blur, half_ + blur, abs(at));
+                    float2 frame2 = 1 - smoothstep(half_ + 0.05 - blur, half_ + 0.05 + blur, abs(at));
+                    float seen = saturate(1.8 - max(blur.x, blur.y) * 3) * step(0, cell.y) * step(cell.y, floor(i.data.z + 0.01));
+                    float pane = pane2.x * pane2.y * seen;
+                    float pick = Hash(floor(cell) + floor(frac(i.data.z) * 90));
+                    albedo = lerp(albedo, half3(0.93, 0.9, 0.84), frame2.x * frame2.y * seen * 0.7);
+                    albedo = lerp(albedo, half3(0.2, 0.3, 0.38), pane * 0.8);
+                    shine = pane * 0.5;
+                    glow = pane * step(1 - 0.5 * _Night, pick) * _Night * lerp(half3(1, 0.5, 0.17), half3(1, 0.76, 0.42), frac(pick * 7)) * 2.2;
+                }
+                #endif
+
+                #if _KIND_WATER
+                float2 w = i.world.xz;
+                half4 a = Noise(w * 0.021 + _Time.y * float2(0.012, 0.007)), b = Noise(w * 0.034 - _Time.y * float2(0.009, 0.014));
+                half2 slope = half2(a.g + b.r - 1, a.r + b.g - 1);
+                normal = normalize(half3(slope.x * 0.3, 1, slope.y * 0.3));
+                albedo = lerp(half3(0.06, 0.36, 0.42), half3(0.16, 0.56, 0.56), lerp(saturate(a.a * 0.6 + b.r * 0.5), Noise(w * 0.0023).a, _Horizon.w * 0.85));
+                normal = normalize(lerp(normal, half3(0, 1, 0), _Horizon.w * 0.8));
+                shine = 1;
+                #endif
+
+                #if _KIND_PIECE
+                glow = albedo * i.data.z * (0.25 + _Night * 3);
+                #endif
+
+                #if _KIND_GROUND
+                // Zones are cut apart by a groove, like pieces of a wooden puzzle.
+                float groove = max(lerp(0.55, 3.2, _Horizon.w), away * 0.0011);
+                float lip = groove * 3.2;
+                half cut = 0;
+                if (edge < lip + 2)
+                {
+                    float2 e = float2(5 * _ZoneFrame.z, 0);
+                    half2 up = half2(
+                        SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.xy, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.xy, 0).r,
+                        SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.yx, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.yx, 0).r) * 7;
+                    half round_ = 1 - smoothstep(groove, lip, edge);
+                    normal = normalize(normal - half3(up.x, 0, up.y) * round_ * 0.75);
+                    cut = 1 - smoothstep(groove * 0.75, groove * 0.75 + fwidth(edge) + 0.1, edge);
+                }
+                half hold = owner.a * lerp(0.05, 0.17, _Horizon.w) + owner.a * 0.3 * pow(saturate(1 - edge / 34), 2);
+                albedo = lerp(albedo, owner.rgb * (0.35 + 0.8 * dot(albedo, half3(0.3, 0.59, 0.11))), hold);
+                albedo = lerp(albedo, half3(0.2, 0.13, 0.09), cut * 0.8);
+                #endif
+
+                #if !_KIND_PIECE
+                half gray = dot(albedo, half3(0.3, 0.59, 0.11));
+                albedo = lerp(lerp(half3(1, 0.98, 0.93) * gray, albedo, 0.4), albedo, max(border.g, 1 - _Horizon.w)); // out of play, from above
+                #endif
+
+                Light sun = GetMainLight(TransformWorldToShadowCoord(i.world));
+                half clouds = lerp(0.8, 1, smoothstep(0.35, 0.6, Noise(i.world.xz * 0.00055 + _Time.y * 0.0022).a));
+                half facing = dot(normal, sun.direction);
+                half direct = saturate(lerp(facing, facing * 0.5 + 0.5, through + 0.12)) * sun.shadowAttenuation * clouds;
+                half3 light = sun.color * direct + lerp(_AmbientSide.rgb, _AmbientTop.rgb, normal.y * 0.5 + 0.5) * 0.7;
+                #if _KIND_PLANT
+                // Leaves glow a little with the sun behind them.
+                glow += albedo * sun.color * pow(saturate(dot(-view, sun.direction)), 3) * 0.6 * sun.shadowAttenuation;
+                #endif
                 half3 color = albedo * light + glow;
 
-                half facing = pow(1 - saturate(dot(normal, view)), 4);
-                color = lerp(color, _Haze.rgb, shine * (0.12 + 0.5 * facing));
-                color += sun.color * shine * sun.shadowAttenuation * pow(saturate(dot(normal, normalize(sun.direction + view))), 180) * 1.4;
-
-                #if _KIND_GROUND || _KIND_WATER
-                float width = max(3.4, away * 0.0024);
-                half rim = 1 - smoothstep(width, width + fwidth(edgeDistance) + 0.4, edgeDistance);
-                half halo = exp(-max(0, edgeDistance - width) / 11) * 0.7;
-                // The line is cream and wide enough to hide where the owner colors meet.
-                color = lerp(color, owner.rgb * (0.9 + 0.5 * _Night), halo * owner.a);
-                color = lerp(color, half3(1.05, 0.98, 0.84) * lerp(1, 0.8, _Night), rim * 0.95);
-                #endif
-
-                float far_ = max(1700, _WorldSpaceCameraPos.y * 1.5);
-                color = lerp(color, _Haze.rgb, smoothstep(far_, far_ * 2.6, away) * 0.92);
-                return half4(color, 1);
+                if (shine > 0)
+                {
+                    half rim = pow(1 - saturate(dot(normal, view)), 4);
+                    color = lerp(color, lerp(_Haze.rgb, _Zenith.rgb, 0.5), shine * (0.1 + 0.6 * rim));
+                    color += sun.color * shine * sun.shadowAttenuation * pow(saturate(dot(normal, normalize(sun.direction + view))), 160) * 1.5;
+                }
+                return half4(Hazy(color, away), 1);
             }
             ENDHLSL
         }
@@ -213,25 +255,6 @@ Shader "Strife/Miniature"
                 UNITY_SETUP_INSTANCE_ID(v);
                 float4 p = TransformWorldToHClip(ApplyShadowBias(WorldPosition(v), TransformObjectToWorldNormal(v.normal), _LightDirection));
                 return ApplyShadowClamping(p);
-            }
-            half4 Frag() : SV_Target { return 0; }
-            ENDHLSL
-        }
-
-        Pass
-        {
-            Name "DepthOnly"
-            Tags { "LightMode" = "DepthOnly" }
-            ColorMask R
-            Cull Off
-
-            HLSLPROGRAM
-            #pragma vertex Vert
-            #pragma fragment Frag
-            float4 Vert(Attributes v) : SV_POSITION
-            {
-                UNITY_SETUP_INSTANCE_ID(v);
-                return TransformWorldToHClip(WorldPosition(v));
             }
             half4 Frag() : SV_Target { return 0; }
             ENDHLSL

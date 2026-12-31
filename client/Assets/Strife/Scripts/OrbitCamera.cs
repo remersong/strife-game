@@ -1,14 +1,17 @@
+using Strife.World;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
 namespace Strife
 {
-    /// Follows the player. Drag to turn, pinch to zoom; zooming out looks down.
+    /// Stays low behind the player, with the horizon in view. Drag to turn,
+    /// pinch to rise until the whole board is laid out below.
     public class OrbitCamera : MonoBehaviour
     {
         public Transform Target;
-        public float Distance = 620, Heading = 20;
-        const float Near = 160, Far = 7000;
+        public float Distance = 210, Heading = 20;
+        const float Near = 110, Far = 7000;
+        public bool Locked; // ignore touches
         float shown;
         bool dragging;
 
@@ -17,7 +20,8 @@ namespace Strife
         void LateUpdate()
         {
             if (Target == null) return;
-            if (Input.touchCount >= 2)
+            if (Locked) { }
+            else if (Input.touchCount >= 2)
             {
                 Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
                 var now = Vector2.Distance(a.position, b.position);
@@ -35,9 +39,13 @@ namespace Strife
             Distance = Mathf.Clamp(Distance, Near, Far);
             shown = Mathf.Lerp(shown, Distance, 1 - Mathf.Exp(-12 * Time.deltaTime));
 
-            var zoom = Mathf.InverseLerp(Mathf.Log(Near), Mathf.Log(Far), Mathf.Log(shown));
-            var turn = Quaternion.Euler(Mathf.Lerp(26, 68, zoom), Heading, 0);
-            transform.SetPositionAndRotation(Target.position + turn * Vector3.back * shown, turn);
+            var rise = Mathf.InverseLerp(Mathf.Log(Near), Mathf.Log(3000), Mathf.Log(shown));
+            var pitch = Mathf.Lerp(19, 66, Mathf.SmoothStep(0, 1, rise));
+            var turn = Quaternion.Euler(pitch, Heading, 0);
+            // Look a little ahead, which keeps the player low on the screen.
+            var ahead = Quaternion.Euler(0, Heading, 0) * Vector3.forward * shown * Mathf.Lerp(.26f, 0, rise);
+            transform.SetPositionAndRotation(Target.position + ahead + turn * Vector3.back * shown, turn);
+            Horizon.Set(GetComponent<Camera>(), Target.position, shown);
         }
     }
 }

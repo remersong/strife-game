@@ -26,6 +26,7 @@ namespace Strife
 
         void Awake()
         {
+            QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 60;
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             visiting = PlayerPrefs.GetInt(VisitKey, 1) == 1;

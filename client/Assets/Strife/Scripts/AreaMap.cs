@@ -23,10 +23,12 @@ namespace Strife
         public Material PieceMaterial;
         [Tooltip("Made-up owners, to see how held land looks before the server is connected.")] public bool Demo;
 
-        static readonly Color32[] Teams = { new(226, 74, 60, 255), new(48, 128, 214, 255), new(244, 178, 44, 255) };
+        static readonly Color32[] Teams = { new(206, 92, 78, 255), new(74, 134, 190, 255), new(232, 184, 88, 255) };
         static readonly Color32 Nobody = new(250, 244, 230, 0);
 
-        readonly List<(Transform label, TextMesh text, bool city)> labels = new();
+        readonly List<(Transform label, Vector3 at, TextMesh[] texts)> labels = new();
+        readonly List<(Transform piece, Vector3 at)> pieces = new();
+        float stretch = 1;
         Area area;
         Territory territory;
         Transform root;
@@ -53,33 +55,38 @@ namespace Strife
             territory.Place(map);
             if (root != null) Destroy(root.gameObject);
             labels.Clear();
+            pieces.Clear();
             root = new GameObject(area.name).transform;
             root.SetParent(Map.UnityContext.MapRoot, false);
             // The map uses Web Mercator, which stretches distances away from the equator.
-            var meter = 1f / (Mathf.Cos((float)area.lat * Mathf.Deg2Rad) * map.Scale);
+            stretch = 1f / (Mathf.Cos((float)area.lat * Mathf.Deg2Rad) * map.Scale);
             foreach (var s in area.sites)
             {
-                var site = new GameObject(s.name, typeof(MeshFilter), typeof(MeshRenderer)).transform;
+                var site = new GameObject((s.city ? "*" : "") + s.name, typeof(MeshFilter), typeof(MeshRenderer)).transform;
                 site.SetParent(root, false);
                 site.localPosition = map.ConvertLatLngToPosition(new LatitudeLongitude(s.lat, s.lng));
                 site.localRotation = Quaternion.Euler(0, 25, 0);
-                site.localScale = Vector3.one * meter * (s.city ? 1.35f : 1.5f);
                 var owner = OwnerOf(Array.FindIndex(area.zones, z => Inside(z.points, s)));
-                site.GetComponent<MeshFilter>().sharedMesh = PlantMeshes.Marker(s.city, owner.a == 0 ? new Color32(250, 244, 230, 255) : owner);
+                site.GetComponent<MeshFilter>().sharedMesh = Models.Marker(s.city, owner.a == 0 ? new Color32(250, 244, 230, 255) : owner);
                 site.GetComponent<MeshRenderer>().sharedMaterial = PieceMaterial;
 
+                pieces.Add((site, site.position));
+                if (!s.city) continue;
                 var label = new GameObject("Label").transform;
-                label.SetParent(site, false);
-                label.localPosition = Vector3.up * (s.city ? 45 : 16);
-                label.localScale = Vector3.one / site.localScale.x;
-                var text = label.gameObject.AddComponent<TextMesh>();
-                text.text = s.name;
-                text.fontSize = 80;
-                text.fontStyle = FontStyle.Bold;
-                text.anchor = TextAnchor.LowerCenter;
-                text.color = new Color32(58, 44, 36, 255);
-                labels.Add((label, text, s.city));
+                label.SetParent(root, false);
+                var text = Write(label, s.name, new Color32(255, 250, 238, 255), Vector3.zero);
+                var under = Write(new GameObject("Shadow").transform, s.name, new Color32(52, 40, 34, 200), new Vector3(.5f, -.5f, .5f));
+                under.transform.SetParent(label, false);
+                labels.Add((label, site.position + Vector3.up * 66, new[] { text, under }));
             }
+        }
+
+        static TextMesh Write(Transform on, string words, Color32 color, Vector3 offset)
+        {
+            on.localPosition = offset;
+            var text = on.gameObject.AddComponent<TextMesh>();
+            (text.text, text.fontSize, text.fontStyle, text.anchor, text.color) = (words, 80, FontStyle.Bold, TextAnchor.LowerCenter, color);
+            return text;
         }
 
         static bool Inside(Point[] ring, Site s)
@@ -91,22 +98,30 @@ namespace Strife
             return inside;
         }
 
-        // Labels keep a steady size on screen, and small ones hide when far away.
+        // The horizon bends in the shaders, but labels are plain text and must follow it here.
         void LateUpdate()
         {
-            var cam = Camera.main;
+            var cam = Horizon.Camera;
             if (cam == null) return;
-            var night = Shader.GetGlobalFloat("_Night");
-            foreach (var (label, text, city) in labels)
+            var fade = Mathf.InverseLerp(.05f, .4f, Horizon.Overview);
+            foreach (var (label, at, texts) in labels)
             {
-                var distance = Vector3.Distance(cam.transform.position, label.position);
-                var visible = distance < (city ? 9000 : 1100);
-                if (label.gameObject.activeSelf != visible) label.gameObject.SetActive(visible);
-                if (!visible) continue;
+                if (label.gameObject.activeSelf != fade > 0) label.gameObject.SetActive(fade > 0);
+                if (fade == 0) continue;
+                label.position = Horizon.Bend(at);
                 label.rotation = cam.transform.rotation;
-                text.characterSize = distance * (city ? .0019f : .0015f);
-                text.color = Color.Lerp(new Color32(58, 44, 36, 255), new Color32(255, 240, 214, 255), night * 2);
+                var size = Vector3.Distance(cam.transform.position, label.position) * .0021f;
+                label.localScale = Vector3.one * size;
+                foreach (var t in texts)
+                {
+                    var c = t.color;
+                    c.a = fade;
+                    t.color = c;
+                }
             }
+            // From above, pieces grow so they can still be made out.
+            var grow = 1 + Horizon.Overview * Mathf.Clamp(Horizon.Distance / 2600, 0, 1.6f);
+            foreach (var (piece, _) in pieces) piece.localScale = Vector3.one * grow * (piece.name[0] == '*' ? .72f + .6f * Horizon.Overview : 1.1f) * stretch;
         }
     }
 }

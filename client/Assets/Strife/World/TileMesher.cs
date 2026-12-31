@@ -3,13 +3,24 @@ using System.Collections.Generic;
 using Mapbox.VectorModule.MeshGeneration;
 using Mapbox.VectorTile;
 using Mapbox.VectorTile.Geometry;
+using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Strife.World
 {
     /// Vertices waiting to become a Unity mesh, which only the main thread can make.
     public class MeshBuffer
     {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Packed
+        {
+            public Vector3 point;
+            public sbyte nx, ny, nz, unused;
+            public Color32 color;
+            public ushort x, y, z, w;
+        }
+
         public readonly List<Vector3> Points = new(), Normals = new();
         public readonly List<Color32> Colors = new();
         public readonly List<Vector4> Data = new(); // see Miniature.shader
@@ -31,22 +42,46 @@ namespace Strife.World
 
         public Mesh ToMesh()
         {
-            var mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
-            mesh.SetVertices(Points); mesh.SetNormals(Normals); mesh.SetColors(Colors); mesh.SetUVs(0, Data);
+            var packed = new Packed[Points.Count];
+            for (var i = 0; i < packed.Length; i++)
+            {
+                var (n, d) = (Normals[i], Data[i]);
+                packed[i] = new Packed
+                {
+                    point = Points[i], color = Colors[i],
+                    nx = (sbyte)(n.x * 127), ny = (sbyte)(n.y * 127), nz = (sbyte)(n.z * 127),
+                    x = Mathf.FloatToHalf(d.x), y = Mathf.FloatToHalf(d.y), z = Mathf.FloatToHalf(d.z), w = Mathf.FloatToHalf(d.w),
+                };
+            }
+            var mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
+            mesh.SetVertexBufferParams(packed.Length,
+                new VertexAttributeDescriptor(VertexAttribute.Position),
+                new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.SNorm8, 4),
+                new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4),
+                new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float16, 4));
+            mesh.SetVertexBufferData(packed, 0, 0, packed.Length);
             mesh.SetTriangles(Triangles, 0);
+            // The horizon bends far things down, so leave room for that.
+            var bounds = new Bounds(Points.Count > 0 ? Points[0] : default, Vector3.zero);
+            foreach (var p in Points) bounds.Encapsulate(p);
+            bounds.Encapsulate(bounds.min + Vector3.down * 500);
+            mesh.bounds = bounds;
             mesh.UploadMeshData(true);
             return mesh;
         }
     }
 
-    public enum Plant { Round, Tall, Palm }
+    /// Small things repeated all over a tile.
+    public enum Prop { Round, Tall, Palm, Bush, Tuft, Lamp }
 
     /// Turns one raw map tile into miniature scenery. Runs on any thread.
     /// Units are map units: meters, stretched by Web Mercator.
     public class TileMesher
     {
         public readonly MeshBuffer Ground = new(), Buildings = new(), Water = new();
-        public readonly List<(Plant kind, Vector3 at, float size, float turn)> Plants = new();
+        public readonly List<(Prop kind, Vector3 at, float size, float turn)> Props = new();
+        public readonly List<(List<Vector3> line, float half)> Streets = new();
+        public readonly List<Vector3> Moorings = new(); // open water, for boats
 
         const int Cells = 512;
         const byte Free = 0, Grass = 1, Blocked = 2;
@@ -55,10 +90,11 @@ namespace Strife.World
         readonly bool palms;
         readonly System.Random random;
 
-        static readonly Color32 Land = Hex(0xE4D9C1), Walk = Hex(0xF1E9D9), Bank = Hex(0xD9C9A5), Trail = Hex(0xD8BF93);
-        static readonly Color32[] Walls = { Hex(0xF6EBDA), Hex(0xEFD9BF), Hex(0xE9C7AE), Hex(0xF3E3B8), Hex(0xD9DED2), Hex(0xE8B99F), Hex(0xF8F2E8), Hex(0xCFD9DC) };
-        static readonly Color32[] Towers = { Hex(0xD9CDBD), Hex(0xBFC7CC), Hex(0xE5DCCD), Hex(0xC9A88F), Hex(0xAEBBC2) };
-        static readonly Color32[] Roofs = { Hex(0xC4694A), Hex(0xB5573F), Hex(0xA9705A), Hex(0x8A7F78), Hex(0x6F8388), Hex(0xD08A5B) };
+        // Soft and close together, so that game pieces are the brightest things around.
+        static readonly Color32 Land = Hex(0xC3D197), Walk = Hex(0xF4EEDD), Bank = Hex(0xE8DDBB), Trail = Hex(0xEADFBC), Trim = Hex(0xFBF6EA);
+        static readonly Color32[] Walls = { Hex(0xF8F0E2), Hex(0xF3E6D2), Hex(0xF0DFCB), Hex(0xF6ECCF), Hex(0xE8E9DF), Hex(0xF2DDCF), Hex(0xFBF7EF), Hex(0xE4E9E8) };
+        static readonly Color32[] Towers = { Hex(0xEBE3D6), Hex(0xDCE1E2), Hex(0xF0EADF), Hex(0xE6D8CA), Hex(0xD3DBDE) };
+        static readonly Color32[] Roofs = { Hex(0xC9A58D), Hex(0xBE9C8A), Hex(0xB9AFA4), Hex(0xA9ABA8), Hex(0xD2B79A), Hex(0xB3A191) };
 
         static Color32 Hex(int c) => new((byte)(c >> 16), (byte)(c >> 8), (byte)c, 255);
 
@@ -73,13 +109,21 @@ namespace Strife.World
 
         public void Build(VectorTile tile)
         {
-            Fill(Ground, new() { new() { new(0, 0), new(size, 0), new(size, -size), new(0, -size) } }, 0, Land, new(0, 0, 0, .5f));
+            // Flat things are cut into small pieces, so that they follow the horizon.
+            const int grid = 40;
+            for (var y = 0; y <= grid; y++)
+            for (var x = 0; x <= grid; x++)
+            {
+                var k = Ground.Add(new(size * x / grid, 0, -size * y / grid), Vector3.up, Land, new(0, 0, 0, .5f));
+                if (x == grid || y == grid) continue;
+                Ground.Triangles.AddRange(new[] { k, k + 1, k + grid + 2, k, k + grid + 2, k + grid + 1 });
+            }
             Each(tile, "landuse", GeomType.POLYGON, (kind, _, rings) => LandUse(kind, rings));
             Each(tile, "water", GeomType.POLYGON, (_, _, rings) => Lake(rings));
             Each(tile, "road", GeomType.LINESTRING, Road);
             Each(tile, "building", GeomType.POLYGON, Building);
             Each(tile, "road", GeomType.LINESTRING, StreetTrees);
-            ParkTrees();
+            Greenery();
         }
 
         void Each(VectorTile tile, string layerName, GeomType type, Action<string, Dictionary<string, object>, List<List<Vector2>>> use)
@@ -133,23 +177,22 @@ namespace Strife.World
         {
             var (color, height, plant) = kind switch
             {
-                "park" or "grass" or "golf_course" or "cemetery" => (Hex(0x9CC46B), .10f, Grass),
-                "wood" or "scrub" or "national_park" => (Hex(0x7FB05C), .12f, Grass),
-                "agriculture" => (Hex(0xC9C77A), .08f, Free),
-                "pitch" => (Hex(0x86B858), .16f, Blocked),
-                "sand" => (Hex(0xEBD9A8), .14f, Blocked),
-                "school" or "hospital" => (Hex(0xE9DCC6), .06f, Free),
-                "parking" => (Hex(0xCFC6B7), .07f, Blocked),
+                "park" or "grass" or "golf_course" or "cemetery" => (Hex(0x93C364), .10f, Grass),
+                "wood" or "scrub" or "national_park" => (Hex(0x82B35C), .12f, Grass),
+                "agriculture" => (Hex(0xD3D08E), .08f, Free),
+                "pitch" => (Hex(0x86BD5E), .16f, Blocked),
+                "sand" => (Hex(0xF1E2B6), .14f, Blocked),
+                "parking" => (Hex(0xDDD6C6), .07f, Blocked),
                 _ => (default(Color32), 0f, Free),
             };
             if (height == 0) return;
-            Fill(Ground, rings, height * unit, color, new(0, 0, 0, plant == Free ? 0 : 1));
+            Fill(Ground, rings, height * unit, color, new(0, 0, 0, plant == Free ? 0 : 1), true);
             if (plant != Free) Mark(rings, plant);
         }
 
         void Lake(List<List<Vector2>> rings)
         {
-            Fill(Water, rings, .2f * unit, new Color32(255, 255, 255, 255), default);
+            Fill(Water, rings, .2f * unit, new Color32(255, 255, 255, 255), default, true);
             Mark(rings, Blocked);
             foreach (var ring in rings)
             {
@@ -159,24 +202,31 @@ namespace Strife.World
                     if (!OnEdge(a, b)) Ribbon(new() { a, b }, 1.6f, .26f, Bank, 0);
                 }
             }
+            for (var tries = 0; tries < 60 && Moorings.Count < 7; tries++)
+            {
+                var p = new Vector2(Next(0, size), -Next(0, size));
+                if (Contains(rings, p, 26 * unit) && !Moorings.Exists(m => (new Vector2(m.x, m.z) - p).magnitude < 45 * unit)) Moorings.Add(new(p.x, .2f * unit, p.y));
+            }
         }
 
         static (float half, Color32 color, int rank) RoadStyle(string kind) => kind switch
         {
-            "motorway" => (9, Hex(0x8C8580), 7),
-            "trunk" => (8, Hex(0x8F8883), 6),
-            "primary" => (7.5f, Hex(0x938C86), 5),
-            "secondary" => (6.5f, Hex(0x968F88), 4),
-            "tertiary" => (5.5f, Hex(0x9A938B), 3),
-            "street" or "street_limited" => (4, Hex(0xA19990), 2),
-            "motorway_link" or "trunk_link" or "primary_link" or "secondary_link" or "tertiary_link" => (3.5f, Hex(0x938C86), 2),
-            "service" => (2, Hex(0xB4AB9E), 1),
+            "motorway" => (9, Hex(0xA9A39C), 7),
+            "trunk" => (8, Hex(0xACA69F), 6),
+            "primary" => (7.5f, Hex(0xAFA9A1), 5),
+            "secondary" => (6.5f, Hex(0xB2ACA4), 4),
+            "tertiary" => (5.5f, Hex(0xB6B0A7), 3),
+            "street" or "street_limited" => (4.4f, Hex(0xBBB5AB), 2),
+            "motorway_link" or "trunk_link" or "primary_link" or "secondary_link" or "tertiary_link" => (3.5f, Hex(0xAFA9A1), 2),
+            "service" => (1.8f, Hex(0xCBC5B8), 1),
             _ => (0, default, 0),
         };
 
         void Road(string kind, Dictionary<string, object> props, List<List<Vector2>> lines)
         {
             if (props.TryGetValue("structure", out var s) && (string)s == "tunnel") return;
+            // Every street already gets sidewalks of its own.
+            if (props.TryGetValue("type", out var t) && t is "sidewalk" or "crossing") return;
             var (half, color, rank) = RoadStyle(kind);
             foreach (var line in lines)
             {
@@ -195,6 +245,7 @@ namespace Strife.World
                     if (rank > 1) Ribbon(line, half + 1.9f, .24f, Walk, 0);
                     Ribbon(line, half, .30f + rank * .025f, color, rank >= 4 ? 2 : rank == 3 ? 1 : 0);
                     MarkLine(line, half + 1.2f);
+                    if (rank >= 2) Streets.Add((line.ConvertAll(p => new Vector3(p.x, (.33f + rank * .025f) * unit, p.y)), half));
                 }
             }
         }
@@ -209,14 +260,22 @@ namespace Strife.World
             {
                 var (a, b) = (line[i - 1], line[i]);
                 var length = (b - a).magnitude;
-                var from = along;
-                along += length / unit;
+                var from = along % 90;
+                along = from + length / unit;
                 if (!Crosses(a, b, half) || length < .01f) continue;
                 var side = new Vector2(a.y - b.y, b.x - a.x) / length * half;
                 int Put(Vector2 p, float across, float at) => Ground.Add(new(p.x, height, p.y), Vector3.up, color, new(across * half / unit, at, markings, 0));
-                var (p, q, r, t) = (Put(a - side, -1, from), Put(a + side, 1, from), Put(b + side, 1, along), Put(b - side, -1, along));
-                Ground.Triangle(p, q, r);
-                Ground.Triangle(p, r, t);
+                var pieces = Mathf.CeilToInt(length / (40 * unit));
+                int left = Put(a - side, -1, from), right = Put(a + side, 1, from);
+                for (var n = 1; n <= pieces; n++)
+                {
+                    var t = n / (float)pieces;
+                    var (p, at) = (Vector2.Lerp(a, b, t), Mathf.Lerp(from, along, t));
+                    int nextLeft = Put(p - side, -1, at), nextRight = Put(p + side, 1, at);
+                    Ground.Triangle(left, right, nextRight);
+                    Ground.Triangle(left, nextRight, nextLeft);
+                    (left, right) = (nextLeft, nextRight);
+                }
                 Disc(b, half, height, color);
                 if (i == 1) Disc(a, half, height, color);
             }
@@ -251,47 +310,122 @@ namespace Strife.World
 
             var house = rings.Count == 1 && area < 420 && height < 11 && bottom == 0;
             var wall = house || height < 16 ? Walls[random.Next(Walls.Length)] : Towers[random.Next(Towers.Length)];
-            var roof = house ? Roofs[random.Next(Roofs.Length)] : Color32.Lerp(wall, new(255, 250, 240, 255), .45f);
-            var inset = house ? Mathf.Min(3.2f, .62f * area / around) : .5f;
-            var rise = house ? inset * .75f : .4f;
-            var caps = rings.ConvertAll(r => Inset(r, inset * unit));
-            if (caps.Exists(c => c == null))
+            var luck = Next(0, 1);
+            var data = new Vector4(0, 0, luck, house ? 1 : 2);
+            var roof = house ? Roofs[random.Next(Roofs.Length)] : Color32.Lerp(wall, new(214, 208, 198, 255), .6f);
+            // Roofs carry a 3, and take the color of whoever holds the land.
+            var tiles = new Vector4(0, 0, luck, 3);
+            float top = Mathf.Max(bottom + 1, height) * unit, low = bottom * unit;
+            Mark(rings, Blocked);
+
+            // Whole rows of windows that fit under the roof, plus the random number.
+            Vector4 Rows(float upTo) => new(0, 0, Mathf.Floor((upTo / unit - .7f) / (house ? 2.8f : 3.1f)) + Mathf.Min(luck, .97f), data.w);
+
+            void Band(List<List<Vector2>> from, float y1, List<List<Vector2>> to, float y2, Color32 color, Vector4 d, bool inward = false)
             {
-                (inset, rise) = (0, 0);
-                caps = rings;
-            }
-            var data = new Vector4(0, 0, Next(0, 1), house ? 1 : 2);
-            float eaves = Mathf.Max(bottom + .5f, height - rise * .5f) * unit, top = eaves + rise * unit;
-            for (var r = 0; r < rings.Count; r++)
-            {
-                var (ring, cap) = (rings[r], caps[r]);
-                var along = 0f;
-                for (var i = 0; i < ring.Count; i++)
+                for (var r = 0; r < from.Count; r++)
                 {
-                    var j = (i + 1) % ring.Count;
-                    var (a, b) = (ring[i], ring[j]);
-                    var length = (b - a).magnitude;
-                    if (length < .01f) continue;
-                    // Outer rings run clockwise and holes counterclockwise, so out is always on the left.
-                    var o = new Vector2(a.y - b.y, b.x - a.x) / length;
-                    var normal = new Vector3(o.x, 0, o.y);
-                    if (!OnEdge(a, b))
+                    var along = 0f;
+                    for (var i = 0; i < from[r].Count; i++)
                     {
-                        int Put(Vector2 p, float y, float u) => Buildings.Add(new(p.x, y, p.y), normal, wall, new(u, y / unit, data.z, data.w));
-                        var u2 = along + length / unit;
-                        Quad(Put(a, bottom * unit, along), Put(b, bottom * unit, u2), Put(b, eaves, u2), Put(a, eaves, along));
-                        if (rise > 0)
+                        var j = (i + 1) % from[r].Count;
+                        var (a, b) = (from[r][i], from[r][j]);
+                        var length = (b - a).magnitude;
+                        if (length < .01f) continue;
+                        if (!OnEdge(rings[r][i], rings[r][j]))
                         {
-                            var slope = (normal * rise + Vector3.up * inset).normalized;
-                            int Tile(Vector2 p, float y) => Buildings.Add(new(p.x, y, p.y), slope, roof, new(0, y / unit, data.z, 0));
-                            Quad(Tile(a, eaves), Tile(b, eaves), Tile(cap[j], top), Tile(cap[i], top));
+                            var normal = Vector3.Cross(new Vector3(to[r][i].x - a.x, y2 - y1, to[r][i].y - a.y), new Vector3(b.x - a.x, 0, b.y - a.y)).normalized;
+                            // Rings run so that out is always on the left.
+                            var left = new Vector3(a.y - b.y, 0, b.x - a.x) * (inward ? -1 : 1);
+                            if (Mathf.Abs(normal.y) > .98f ? normal.y < 0 : Vector3.Dot(normal, left) < 0) normal = -normal;
+                            int Put(Vector2 p, float y, float u) => Buildings.Add(new(p.x, y, p.y), normal, color, new(u, y / unit, d.z, d.w));
+                            var u2 = along + length / unit;
+                            Quad(Put(a, y1, along), Put(b, y1, u2), Put(to[r][j], y2, u2), Put(to[r][i], y2, along));
                         }
+                        along = (along + length / unit) % 170;
                     }
-                    along += length / unit;
                 }
             }
-            Fill(Buildings, caps, top, roof, new(0, height, data.z, 0));
-            Mark(rings, Blocked);
+
+            List<List<Vector2>> Move(float by)
+            {
+                var moved = rings.ConvertAll(r => Inset(r, by * unit));
+                return moved.Exists(m => m == null) ? null : moved;
+            }
+
+            var plain = new Vector4(0, 0, luck, 0);
+            var inset = house ? Mathf.Min(3.6f, .72f * area / around) : .55f;
+            var cap = Move(inset) ?? Move(inset * .5f);
+            if (cap == null)
+            {
+                Band(rings, low, rings, top, wall, Rows(top));
+                Fill(Buildings, rings, top, roof, tiles);
+                return;
+            }
+            if (house)
+            {
+                // A pitched roof that overhangs the walls, with a pale edge.
+                var eaves = Mathf.Max(low + 2 * unit, top - inset * .38f * unit);
+                var over = Move(-.5f) ?? rings;
+                Band(rings, low, rings, eaves, wall, Rows(eaves - .1f * unit));
+                Band(over, eaves - .12f * unit, over, eaves + .22f * unit, Trim, plain);
+                var ridge = eaves + (.22f + inset * .78f) * unit;
+                Band(over, eaves + .22f * unit, cap, ridge, roof, tiles);
+                Fill(Buildings, cap, ridge, roof, tiles);
+                if (area > 80 && luck < .55f) Box(cap[0][0] + (cap[0][cap[0].Count / 2] - cap[0][0]) * .3f, ring: rings[0], .9f, .9f, ridge - .8f * unit, ridge + 1.3f * unit, Hex(0xC98F78));
+            }
+            else
+            {
+                // A flat roof behind a low wall, with machinery on it.
+                var deck = top - .8f * unit;
+                Band(rings, low, rings, top, wall, Rows(top - .6f * unit));
+                Band(rings, top, cap, top, Trim, plain);
+                Band(cap, top, cap, deck, wall, plain, true);
+                Fill(Buildings, cap, deck, roof, tiles);
+                var center = Vector2.zero;
+                foreach (var p in rings[0]) center += p / rings[0].Count;
+                for (var i = 0; i < Mathf.Min(6, area / 260); i++)
+                {
+                    var p = Vector2.Lerp(rings[0][random.Next(rings[0].Count)], center, Next(.25f, .95f));
+                    if (Contains(rings, p, 2.6f * unit)) Box(p, rings[0], Next(1.6f, 3.4f), Next(1.4f, 2.4f), deck, deck + Next(.9f, 1.9f) * unit, Hex(0xE2E0DA));
+                }
+            }
+        }
+
+        /// A small box lined up with a building's first wall.
+        void Box(Vector2 at, List<Vector2> ring, float wide, float deep, float low, float high, Color32 color)
+        {
+            var x = (ring[1] - ring[0]).normalized;
+            var z = new Vector2(-x.y, x.x);
+            (x, z) = (x * wide * unit / 2, z * deep * unit / 2);
+            var c = new[] { at - x - z, at + x - z, at + x + z, at - x + z };
+            void Side(Vector3 a, Vector3 b, Vector3 d, Vector3 e, Vector3 normal)
+            {
+                int Put(Vector3 p) => Buildings.Add(p, normal, color, new(0, p.y / unit, 0, 0));
+                Quad(Put(a), Put(b), Put(d), Put(e));
+            }
+            for (var i = 0; i < 4; i++)
+            {
+                var (a, b) = (c[i], c[(i + 1) % 4]);
+                var mid = (a + b) / 2 - at;
+                Side(new(a.x, low, a.y), new(b.x, low, b.y), new(b.x, high, b.y), new(a.x, high, a.y), new Vector3(mid.x, 0, mid.y).normalized);
+            }
+            Side(new(c[0].x, high, c[0].y), new(c[1].x, high, c[1].y), new(c[2].x, high, c[2].y), new(c[3].x, high, c[3].y), Vector3.up);
+        }
+
+        /// Whether a point is inside, and at least so far from every side.
+        static bool Contains(List<List<Vector2>> rings, Vector2 p, float margin)
+        {
+            var inside = false;
+            foreach (var ring in rings)
+                for (var i = 0; i < ring.Count; i++)
+                {
+                    var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                    if (a.y > p.y != b.y > p.y && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+                    var t = Mathf.Clamp01(Vector2.Dot(p - a, b - a) / Mathf.Max((b - a).sqrMagnitude, 1e-6f));
+                    if ((p - Vector2.Lerp(a, b, t)).sqrMagnitude < margin * margin) return false;
+                }
+            return inside;
         }
 
         void Quad(int a, int b, int c, int d)
@@ -314,7 +448,7 @@ namespace Strife.World
                 float m1 = OnEdge(before, at) ? 0 : by, m2 = OnEdge(at, after) ? 0 : by;
                 var cross = in1.x * in2.y - in1.y * in2.x;
                 var move = Mathf.Abs(cross) < .05f ? in1 * m1 : new Vector2(m1 * in2.y - m2 * in1.y, m2 * in1.x - m1 * in2.x) / cross;
-                if (move.magnitude > by * 3) return null;
+                if (move.magnitude > Mathf.Abs(by) * 3) return null;
                 result.Add(at + move);
             }
             for (var i = 0; i < n; i++) // a side that flipped direction has collapsed
@@ -331,6 +465,20 @@ namespace Strife.World
             var palmStreet = palms && random.NextDouble() < .3;
             foreach (var line in lines)
             {
+                var lamp = 12 * unit;
+                var left = 1;
+                for (var i = 1; i < line.Count; i++)
+                {
+                    var length = (line[i] - line[i - 1]).magnitude;
+                    var dir = (line[i] - line[i - 1]) / Mathf.Max(length, .01f);
+                    for (; lamp < length; lamp += 38 * unit, left = -left)
+                    {
+                        var p = line[i - 1] + dir * lamp + new Vector2(-dir.y, dir.x) * left * (offset - 2.6f * unit);
+                        if (p.x > 0 && p.x < size && p.y < 0 && p.y > -size)
+                            Props.Add((Prop.Lamp, new(p.x, .24f * unit, p.y), unit, Mathf.Atan2(-dir.y * -left, dir.x * -left) * Mathf.Rad2Deg));
+                    }
+                    lamp -= length;
+                }
                 var wait = Next(4, 16) * unit;
                 for (var i = 1; i < line.Count; i++)
                 {
@@ -340,37 +488,44 @@ namespace Strife.World
                     for (; wait < length; wait += Next(11, 26) * unit)
                     {
                         var side = random.Next(2) * 2 - 1;
-                        TryPlant(a + dir * wait + new Vector2(-dir.y, dir.x) * side * offset, palmStreet ? Plant.Palm : Plant.Round, Next(.95f, 1.4f), false);
+                        TryPlant(a + dir * wait + new Vector2(-dir.y, dir.x) * side * offset, palmStreet ? Prop.Palm : Prop.Round, Next(.95f, 1.4f), false);
                     }
                     wait -= length;
                 }
             }
         }
 
-        void ParkTrees()
+        void Greenery()
         {
-            var step = 9 * unit;
+            var step = 8.5f * unit;
             for (var x = step / 2; x < size; x += step)
             for (var y = step / 2; y < size; y += step)
             {
                 var at = new Vector2(x + Next(-.45f, .45f) * step, -y + Next(-.45f, .45f) * step);
                 var pick = random.NextDouble();
-                var clump = Mathf.PerlinNoise(at.x / unit / 55 + 7, at.y / unit / 55 + 900);
+                var clump = Mathf.PerlinNoise(at.x / unit / 55 + 7, at.y / unit / 55 + 900); // groves and clearings
                 if (CellAt(at) == Free)
                 {
                     // Backyards.
-                    if (random.NextDouble() < clump * .55f) TryPlant(at, palms && pick < .12 ? Plant.Palm : Plant.Round, Next(.7f, 1.25f), false);
-                    continue;
+                    if (random.NextDouble() < clump * .8f)
+                        TryPlant(at, pick < .45 ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
                 }
-                if (clump < .38f) continue;
-                TryPlant(at, palms && pick < .14 ? Plant.Palm : pick < .4 ? Plant.Tall : Plant.Round, Next(1.1f, 1.9f), true);
+                else if (clump > .4f) TryPlant(at, palms && pick < .12 ? Prop.Palm : pick < .3 ? Prop.Tall : pick < .5 ? Prop.Bush : Prop.Round, Next(1, 1.7f), true);
+            }
+            step = 3.6f * unit;
+            for (var x = step / 2; x < size; x += step)
+            for (var y = step / 2; y < size; y += step)
+            {
+                var at = new Vector2(x + Next(-.5f, .5f) * step, -y + Next(-.5f, .5f) * step);
+                var cell = CellAt(at);
+                if (cell == Grass || cell == Free && random.NextDouble() < .3) TryPlant(at, Prop.Tuft, Next(.7f, 1.5f), cell == Grass);
             }
         }
 
         byte CellAt(Vector2 at) =>
             cells[Mathf.Clamp(Mathf.FloorToInt(-at.y / size * Cells), 0, Cells - 1) * Cells + Mathf.Clamp(Mathf.FloorToInt(at.x / size * Cells), 0, Cells - 1)];
 
-        void TryPlant(Vector2 at, Plant kind, float scale, bool onGrass)
+        void TryPlant(Vector2 at, Prop kind, float scale, bool onGrass)
         {
             int x = Mathf.FloorToInt(at.x / size * Cells), y = Mathf.FloorToInt(-at.y / size * Cells);
             if (x < 1 || y < 1 || x >= Cells - 1 || y >= Cells - 1) return;
@@ -381,7 +536,7 @@ namespace Strife.World
                 var cell = cells[(y + j) * Cells + x + i];
                 if (cell == Blocked || onGrass && cell != Grass) return;
             }
-            Plants.Add((kind, new(at.x, .1f * unit, at.y), scale * unit, Next(0, 360)));
+            Props.Add((kind, new(at.x, .1f * unit, at.y), scale * unit, Next(0, 360)));
         }
 
         // ---- shapes
@@ -425,7 +580,7 @@ namespace Strife.World
             return ring;
         }
 
-        static void Fill(MeshBuffer into, List<List<Vector2>> rings, float height, Color32 color, Vector4 data)
+        static void Fill(MeshBuffer into, List<List<Vector2>> rings, float height, Color32 color, Vector4 data, bool flat_ = false)
         {
             var points = new List<List<Vector3>>(rings.Count);
             foreach (var ring in rings) points.Add(ring.ConvertAll(p => new Vector3(p.x, 0, p.y)));
@@ -434,7 +589,25 @@ namespace Strife.World
             var first = into.Points.Count;
             foreach (var ring in rings)
                 foreach (var p in ring) into.Add(new(p.x, height, p.y), Vector3.up, color, data);
-            for (var i = 0; i + 2 < triangles.Count; i += 3) into.Triangle(first + triangles[i], first + triangles[i + 1], first + triangles[i + 2]);
+            var middles = new Dictionary<(int, int), int>();
+            for (var i = 0; i + 2 < triangles.Count; i += 3) Split(first + triangles[i], first + triangles[i + 1], first + triangles[i + 2]);
+
+            void Split(int a, int b, int c)
+            {
+                float Long(int p, int q) => (into.Points[p] - into.Points[q]).sqrMagnitude;
+                float ab = Long(a, b), bc = Long(b, c), ca = Long(c, a);
+                if (Mathf.Max(ab, bc, ca) < 50 * 50 || !flat_)
+                {
+                    into.Triangle(a, b, c);
+                    return;
+                }
+                if (bc >= ab && bc >= ca) (a, b, c) = (b, c, a);
+                else if (ca >= ab) (a, b, c) = (c, a, b);
+                var key = (Mathf.Min(a, b), Mathf.Max(a, b));
+                if (!middles.TryGetValue(key, out var m)) middles[key] = m = into.Add((into.Points[a] + into.Points[b]) / 2, Vector3.up, color, data);
+                Split(a, m, c);
+                Split(m, b, c);
+            }
         }
 
         // ---- what is where, to keep plants off roads and roofs
