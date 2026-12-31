@@ -63,6 +63,7 @@ type Site struct {
 	Owner  TeamID // empty when unclaimed
 	Troops int
 	asOf   time.Time
+	since  time.Time // when Owner took it
 }
 
 type Crate struct {
@@ -125,6 +126,7 @@ type World struct {
 	sites     map[SiteID]*Site
 	siteIDs   []SiteID // insertion order, for deterministic iteration
 	nextCrate CrateID
+	held      map[TeamID]time.Duration // open city time from holdings that have ended
 }
 
 // New creates a world whose first round begins at start. tz decides the hours
@@ -140,6 +142,7 @@ func New(cfg Config, tz *time.Location, start time.Time) (*World, error) {
 		cfg: cfg, tz: tz, round: 1, start: start,
 		teams: map[TeamID][]PlayerID{}, players: map[PlayerID]*player{},
 		zones: map[ZoneID]*zone{}, sites: map[SiteID]*Site{},
+		held: map[TeamID]time.Duration{},
 	}, nil
 }
 
@@ -468,7 +471,10 @@ func (w *World) Attack(now time.Time, pid PlayerID, pos LatLng, sid SiteID, n in
 		s.Troops = n - s.Troops
 	}
 	e.Kind, e.PrevOwner, e.Garrison = Captured, s.Owner, s.Troops
-	s.Owner, s.asOf = p.team, now
+	if s.Kind == City && s.Owner != "" {
+		w.held[s.Owner] += w.openTime(s.since, now)
+	}
+	s.Owner, s.asOf, s.since = p.team, now, now
 	return e, nil
 }
 
@@ -500,6 +506,92 @@ func (w *World) Transfer(now time.Time, from PlayerID, fromPos LatLng, to Player
 	return Event{Kind: Transferred, At: now, Player: from, Team: a.team, To: to, Troops: n}, nil
 }
 
+// openTime returns how much of [from, to) falls within opening hours, so
+// cities score nothing while nobody can contest them.
+func (w *World) openTime(from, to time.Time) time.Duration {
+	if !to.After(from) {
+		return 0
+	}
+	if w.cfg.OpenHour == w.cfg.CloseHour {
+		return to.Sub(from)
+	}
+	var total time.Duration
+	y, m, d := from.In(w.tz).Date()
+	for ; ; d++ {
+		open := time.Date(y, m, d, w.cfg.OpenHour, 0, 0, 0, w.tz)
+		shut := time.Date(y, m, d, w.cfg.CloseHour, 0, 0, 0, w.tz)
+		if !open.Before(to) {
+			return total
+		}
+		if from.After(open) {
+			open = from
+		}
+		if to.Before(shut) {
+			shut = to
+		}
+		total += max(0, shut.Sub(open))
+	}
+}
+
+// Scores returns each team's points at now. The end bonus appears once the
+// round is over. Teams that never held a city are omitted.
+func (w *World) Scores(now time.Time) map[TeamID]float64 {
+	over := !now.Before(w.End())
+	if over {
+		now = w.End()
+	}
+	held := map[TeamID]time.Duration{}
+	for t, d := range w.held {
+		held[t] = d
+	}
+	for _, s := range w.sites {
+		if s.Kind == City && s.Owner != "" {
+			held[s.Owner] += w.openTime(s.since, now)
+		}
+	}
+	out := map[TeamID]float64{}
+	for t, d := range held {
+		out[t] = d.Hours() * float64(w.cfg.HoldPoints)
+	}
+	if over {
+		for t, n := range w.Cities() {
+			out[t] += float64(n * w.cfg.EndPoints)
+		}
+	}
+	return out
+}
+
+// SiteView is what one player may know about a site. Everyone sees ownership;
+// Troops is meaningful only when Known.
+type SiteView struct {
+	ID     SiteID
+	Zone   ZoneID
+	Kind   Kind
+	Loc    LatLng
+	Owner  TeamID
+	Troops int
+	Known  bool
+}
+
+// View returns every site as the player sees it from pos. Servers must send
+// clients this rather than Sites, and must not broadcast Event.Garrison.
+func (w *World) View(now time.Time, pid PlayerID, pos LatLng) ([]SiteView, error) {
+	p := w.players[pid]
+	if p == nil {
+		return nil, ErrUnknown
+	}
+	out := make([]SiteView, len(w.siteIDs))
+	for i, id := range w.siteIDs {
+		s := w.at(*w.sites[id], now)
+		v := SiteView{ID: s.ID, Zone: s.Zone, Kind: s.Kind, Loc: s.Loc, Owner: s.Owner}
+		if s.Owner == p.team || w.cfg.ScoutMeters == 0 || Distance(pos, s.Loc) <= w.cfg.ScoutMeters {
+			v.Troops, v.Known = s.Troops, true
+		}
+		out[i] = v
+	}
+	return out, nil
+}
+
 // Cities counts the cities each team owns. Teams without one are omitted.
 func (w *World) Cities() map[TeamID]int {
 	out := map[TeamID]int{}
@@ -518,6 +610,7 @@ func (w *World) NextRound(start time.Time) error {
 	}
 	w.round++
 	w.start = start
+	w.held = map[TeamID]time.Duration{}
 	for _, s := range w.sites {
 		w.neutralize(s)
 	}

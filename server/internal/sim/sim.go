@@ -38,20 +38,24 @@ func Town(cfg rules.Config) Setup {
 }
 
 type Result struct {
-	FirstCity     float64 // hours until any city falls; the full round if none does
-	CitiesHeld    float64 // share of cities owned at the end
-	TopShare      float64 // share of owned cities held by the leading team
-	CityFlips     float64 // captures from another team, per city per round
-	BlockFlips    float64 // captures from another team, per block per day
-	LateFlips     float64 // share of block flips in the last two days
-	Day3LeaderWon bool    // the leader after three days also finished first
-	HadDay3Leader bool
-	IdleSessions  float64 // share of sessions with nothing worth doing
-	Actions       float64 // actions per session
-	KmPerDay      float64 // walked per player
-	MeanGarrison  float64 // per owned block at the end
-	CitiesBySize  map[int]float64
+	FirstCity    float64 // hours until any city falls; the full round if none does
+	CitiesHeld   float64 // share of cities owned at the end
+	TopShare     float64 // winner's share of all points
+	CityFlips    float64 // captures from another team, per city per round
+	BlockFlips   float64 // captures from another team, per block per day
+	LateFlips    float64 // share of block flips in the last two days
+	Day3         Lead
+	LastDay      Lead            // leader as the final day begins
+	LastHour     Lead            // leader an hour before the final close
+	IdleSessions float64         // share of sessions with nothing worth doing
+	Actions      float64         // actions per session
+	KmPerDay     float64         // walked per player
+	MeanGarrison float64         // per owned block at the end
+	PointsBySize map[int]float64 // share of all points, by team size
 }
+
+// Lead records whether anyone led at some moment and whether they went on to win.
+type Lead struct{ Exists, Won bool }
 
 type agent struct {
 	id         rules.PlayerID
@@ -62,6 +66,13 @@ type agent struct {
 	sessionEnd time.Time
 	goal       goal
 	acted      int
+	seen       map[rules.SiteID]sighting // last garrison this player saw
+}
+
+type sighting struct {
+	owner  rules.TeamID
+	troops int
+	at     time.Time
 }
 
 type goalKind int
@@ -193,16 +204,14 @@ func Run(setup Setup, seed int64) (Result, error) {
 		}
 	}
 
-	size := map[rules.TeamID]int{}
 	players := 0
 	for i, n := range setup.Teams {
-		team := rules.TeamID(fmt.Sprintf("t%d", i))
-		size[team] = n
+		team := teamID(i)
 		if err := w.AddTeam(team); err != nil {
 			return Result{}, err
 		}
 		for j := 0; j < n; j++ {
-			a := &agent{id: rules.PlayerID(fmt.Sprintf("%s-p%d", team, j)), team: team}
+			a := &agent{id: rules.PlayerID(fmt.Sprintf("%s-p%d", team, j)), team: team, seen: map[rules.SiteID]sighting{}}
 			if err := w.AddPlayer(start, a.id, team); err != nil {
 				return Result{}, err
 			}
@@ -232,8 +241,21 @@ func Run(setup Setup, seed int64) (Result, error) {
 		s.at(start, drop)
 	}
 
-	var day3 rules.TeamID
-	s.at(start.Add(72*time.Hour), func(time.Time) { day3, _ = leader(w.Cities()) })
+	var day3, lastDay, lastHour rules.TeamID
+	watch := func(after time.Duration, into *rules.TeamID) {
+		s.at(start.Add(after), func(now time.Time) {
+			standing := w.Scores(now)
+			if setup.Rules.HoldPoints == 0 { // nobody scores until the end
+				for t, n := range w.Cities() {
+					standing[t] = float64(n)
+				}
+			}
+			*into, _ = leader(standing)
+		})
+	}
+	watch(72*time.Hour, &day3)
+	watch(144*time.Hour, &lastDay)
+	watch(165*time.Hour, &lastHour)
 
 	for s.q.Len() > 0 {
 		e := heap.Pop(&s.q).(event)
@@ -244,19 +266,26 @@ func Run(setup Setup, seed int64) (Result, error) {
 	}
 
 	end := w.End()
-	res := Result{CitiesBySize: map[int]float64{}, HadDay3Leader: day3 != ""}
-	cities := w.Cities()
-	top, held := leader(cities)
-	total := 0
-	for t, n := range cities {
-		total += n
-		res.CitiesBySize[size[t]] += float64(n)
+	res := Result{PointsBySize: map[int]float64{}}
+	owned := 0
+	for _, n := range w.Cities() {
+		owned += n
 	}
-	res.CitiesHeld = float64(total) / float64(setup.Zones)
+	res.CitiesHeld = float64(owned) / float64(setup.Zones)
+	scores := w.Scores(end)
+	top, most := leader(scores)
+	total := 0.
+	for i := range setup.Teams { // fixed order, so sums are reproducible
+		total += scores[teamID(i)]
+	}
 	if total > 0 {
-		res.TopShare = float64(held) / float64(total)
+		res.TopShare = most / total
+		for i, n := range setup.Teams {
+			res.PointsBySize[n] += scores[teamID(i)] / total
+		}
 	}
-	res.Day3LeaderWon = day3 != "" && day3 == top
+	lead := func(t rules.TeamID) Lead { return Lead{t != "", t != "" && t == top} }
+	res.Day3, res.LastDay, res.LastHour = lead(day3), lead(lastDay), lead(lastHour)
 	res.FirstCity = setup.Rules.RoundLength.Hours()
 	if !s.firstCity.IsZero() {
 		res.FirstCity = s.firstCity.Sub(start).Hours()
@@ -272,24 +301,26 @@ func Run(setup Setup, seed int64) (Result, error) {
 		res.Actions = float64(s.actions) / float64(s.sessions)
 	}
 	res.KmPerDay = s.meters / 1000 / float64(players) / days
-	troops, owned := 0, 0
+	troops, blocks := 0, 0
 	for _, site := range w.Sites(end) {
 		if site.Kind == rules.Block && site.Owner != "" {
 			troops += site.Troops
-			owned++
+			blocks++
 		}
 	}
-	if owned > 0 {
-		res.MeanGarrison = float64(troops) / float64(owned)
+	if blocks > 0 {
+		res.MeanGarrison = float64(troops) / float64(blocks)
 	}
 	return res, nil
 }
 
-// leader returns the team with strictly the most cities, or "" on a tie.
-func leader(cities map[rules.TeamID]int) (rules.TeamID, int) {
+func teamID(i int) rules.TeamID { return rules.TeamID(fmt.Sprintf("t%d", i)) }
+
+// leader returns the team with strictly the most points, or "" on a tie.
+func leader(scores map[rules.TeamID]float64) (rules.TeamID, float64) {
 	var best rules.TeamID
-	most, tied := 0, false
-	for t, n := range cities {
+	most, tied := 0., false
+	for t, n := range scores {
 		if n > most {
 			best, most, tied = t, n, false
 		} else if n == most {
@@ -373,7 +404,17 @@ func (s *sim) choose(a *agent, now time.Time) goal {
 			}
 		}
 	}
-	for _, t := range s.w.Sites(now) {
+	views, err := s.w.View(now, a.id, a.pos)
+	if err != nil {
+		s.err = err
+		return goal{}
+	}
+	for _, t := range views {
+		if t.Known {
+			a.seen[t.ID] = sighting{t.Owner, t.Troops, now}
+		} else {
+			t.Troops = s.guess(a, t, now)
+		}
 		g := goal{site: t.ID, zone: t.Zone, loc: t.Loc}
 		switch {
 		case t.Owner != a.team:
@@ -387,7 +428,7 @@ func (s *sim) choose(a *agent, now time.Time) goal {
 				consider(g, value)
 			}
 		case t.Kind == rules.Block:
-			if n := min(surplus(t), room); n >= 10 {
+			if n := min(surplus(t.Troops), room); n >= 10 {
 				g.kind = collect
 				consider(g, 0.7*float64(n))
 			}
@@ -401,8 +442,33 @@ func (s *sim) choose(a *agent, now time.Time) goal {
 	return best
 }
 
+// guess estimates a garrison the player cannot see: the last sighting plus
+// production since, or a typical garrison if the owner has changed.
+func (s *sim) guess(a *agent, t rules.SiteView, now time.Time) int {
+	c := s.w.Config()
+	fresh, typical, rate, limit := c.NeutralBlock, 100, c.BlockPerHour, c.BlockCap
+	if t.Kind == rules.City {
+		fresh, typical, rate, limit = c.NeutralCity, 300, c.CityPerHour, c.CityCap
+	}
+	last, ok := a.seen[t.ID]
+	switch {
+	case !ok || last.owner != t.Owner:
+		if t.Owner == "" {
+			return fresh
+		}
+		return typical
+	case t.Owner == "":
+		return last.troops
+	}
+	n := last.troops + int(now.Sub(last.at).Hours()*float64(rate))
+	if limit > 0 {
+		n = min(n, max(limit, last.troops))
+	}
+	return n
+}
+
 // surplus is what a player takes from a block, leaving a token guard.
-func surplus(t rules.Site) int { return t.Troops - max(10, t.Troops/5) }
+func surplus(troops int) int { return troops - max(10, troops/5) }
 
 func (s *sim) act(a *agent, now time.Time) {
 	g := a.goal
@@ -414,7 +480,7 @@ func (s *sim) act(a *agent, now time.Time) {
 	case crate:
 		e, err = s.w.ClaimCrate(now, a.id, a.pos, g.zone, g.crate)
 	case collect:
-		e, err = s.w.Collect(now, a.id, a.pos, g.site, min(surplus(site), s.w.CarryRoom(a.id, now)))
+		e, err = s.w.Collect(now, a.id, a.pos, g.site, min(surplus(site.Troops), s.w.CarryRoom(a.id, now)))
 	case reinforce:
 		e, err = s.w.Deposit(now, a.id, a.pos, g.site, carrying)
 	case attack:

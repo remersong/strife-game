@@ -284,3 +284,67 @@ func TestTroopsAreConserved(t *testing.T) {
 		t.Fatalf("only %d actions accepted; test is not exercising the rules", accepted)
 	}
 }
+
+func TestScoresCountOpenHoursOnly(t *testing.T) {
+	w := world(t, func(c *Config) {
+		c.OpenHour, c.CloseHour, c.HoldPoints, c.EndPoints = 7, 22, 1, 10
+	})
+	give(w, "red1", 600, t0)
+	give(w, "blue1", 3000, t0)
+	_, err := w.Attack(t0, "red1", here, "c", 600) // Monday noon
+	ok(t, err)
+	score := func(team TeamID, now time.Time, want float64) {
+		t.Helper()
+		if got := w.Scores(now)[team]; math.Abs(got-want) > 1e-9 {
+			t.Fatalf("%s at %s: got %v, want %v", team, now, got, want)
+		}
+	}
+	score("red", t0.Add(4*time.Hour), 4)
+	score("red", t0.Add(10*time.Hour), 10) // 22:00
+	score("red", t0.Add(19*time.Hour), 10) // 07:00, nothing overnight
+	flip := t0.Add(21 * time.Hour)         // Tuesday 09:00
+	_, err = w.Attack(flip, "blue1", here, "c", 3000)
+	ok(t, err)
+	score("red", w.End(), 12) // no longer growing, no bonus
+	score("blue", flip.Add(time.Hour), 1)
+	// Tuesday 13h, five full days of 15h, Monday 07:00 to noon.
+	score("blue", w.End().Add(-1*time.Nanosecond), 13+75+5)
+	score("blue", w.End(), 13+75+5+10)
+	score("blue", w.End().Add(100*time.Hour), 13+75+5+10)
+	ok(t, w.NextRound(w.End()))
+	eq(t, "scores after reset", len(w.Scores(w.Start())), 0)
+}
+
+func TestOpenTimeAcrossDaylightSaving(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	ok(t, err)
+	cfg := Default()
+	cfg.OpenHour, cfg.CloseHour = 7, 22
+	w, err := New(cfg, ny, t0)
+	ok(t, err)
+	from := time.Date(2027, 3, 13, 12, 0, 0, 0, ny) // clocks change on the 14th
+	if got := w.openTime(from, from.AddDate(0, 0, 2)); got != 30*time.Hour {
+		t.Fatalf("got %s, want 30h", got)
+	}
+}
+
+func TestViewHidesDistantGarrisons(t *testing.T) {
+	w := world(t, func(c *Config) { c.ScoutMeters = 150 })
+	give(w, "red1", 80, t0)
+	_, err := w.Attack(t0, "red1", here, "b", 80)
+	ok(t, err)
+	check := func(p PlayerID, pos LatLng, known bool, troops int) {
+		t.Helper()
+		views, err := w.View(t0, p, pos)
+		ok(t, err)
+		if v := views[0]; v.Owner != "red" || v.Known != known || v.Troops != troops {
+			t.Fatalf("%s sees %+v", p, v)
+		}
+	}
+	check("red2", far, true, 30)
+	check("blue1", here, true, 30)
+	check("blue1", far, false, 0)
+	check("blue1", LatLng{math.NaN(), 0}, false, 0)
+	_, err = w.View(t0, "nobody", here)
+	fails(t, err, ErrUnknown)
+}

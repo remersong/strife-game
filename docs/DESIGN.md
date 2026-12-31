@@ -7,6 +7,11 @@ default that can still change. Numbers live in `server/internal/rules/config.go`
 - One world map from the start. Areas are switched on individually, and the
   first release is one small community.
 - Choose the stack for the finished game, not for ease of writing.
+- **Scoring**: a team earns points for every hour it holds a city, plus a bonus
+  for each city it owns when the round ends. Closed hours do not count, so a
+  capture just before closing earns nothing overnight.
+- **Scouting**: everyone sees who owns what. Troop counts are visible only for
+  your own sites or ones you are near (150 m for now).
 
 ## Proposed rules
 - **Rounds** last 7 days. Territory, crates and carried troops all reset.
@@ -19,7 +24,6 @@ default that can still change. Numbers live in `server/internal/rules/config.go`
 - **Carrying** replaces rallies: collect, walk, deposit or attack. Carried
   troops expire after 4 days. They can cross zones.
 - **Sharing** troops happens in person, and does not extend their life.
-- **Winning**: own the most cities when the round ends.
 - **Safety**: public places only, closed 10pm to 7am, and no live player
   locations shown to anyone.
 
@@ -29,13 +33,12 @@ server; Postgres with PostGIS; Redis; containers on Google Cloud; H3 hexagons
 for zones.
 
 ## Open
-- Should a team need to hold a city over time, rather than own it at the final
-  minute? The last hour may otherwise decide everything.
-- Can players see enemy garrisons from anywhere, only nearby, or never?
+- How does the final day stay exciting? In simulation, whoever leads going into
+  it nearly always wins, even with a large end bonus.
 - Should small teams and solo players compete separately?
 - How do sparse places work, where a zone has too few landmarks?
 - Later: golden zones, landmark prestige, troop types, AR.
 
 ## What the simulator can and cannot say
 Its players are greedy and never coordinate, save up for a final push, or hand
-off troops. Use it to compare rule sets, not to predict real behavior.
+off troops. They guess at garrisons they cannot see, and never scout on purpose. Use it to compare rule sets, not to predict real behavior.

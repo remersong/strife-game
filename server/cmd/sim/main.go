@@ -34,33 +34,50 @@ func main() {
 	variants := []variant{
 		{"original", rules.Original()},
 		{"default", rules.Default()},
-		{"default, per-player", with(func(c *rules.Config) { c.PerPlayer = true })},
+		{"default, all visible", with(func(c *rules.Config) { c.ScoutMeters = 0 })},
+		{"default, end only", with(func(c *rules.Config) { c.HoldPoints = 0 })},
+		{"default, no end bonus", with(func(c *rules.Config) { c.EndPoints = 0 })},
+		{"default, end bonus 25", with(func(c *rules.Config) { c.EndPoints = 25 })},
+		{"default, end bonus 50", with(func(c *rules.Config) { c.EndPoints = 50 })},
 		{"default, no caps", with(func(c *rules.Config) { c.BlockCap, c.CityCap = 0, 0 })},
+		{"default, block cap 200", with(func(c *rules.Config) { c.BlockCap = 200 })},
+		{"default, per-player", with(func(c *rules.Config) { c.PerPlayer = true })},
 		{"default, inherit", with(func(c *rules.Config) { c.CaptorInherits = true })},
-		{"default, carry 600", with(func(c *rules.Config) { c.CarryCap = 600 })},
-		{"default, city 500", with(func(c *rules.Config) { c.NeutralCity = 500 })},
-		{"default, crates of 10", with(func(c *rules.Config) { c.CrateTroops = 10 })},
-		{"default, block cap 100", with(func(c *rules.Config) { c.BlockCap = 100 })},
 	}
 	out := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(out, "rules\t1st city h\tcities held\ttop share\tcity flips\tblock flips/day\tlate flips\thad day3 leader\tand it won\tidle\tacts\tkm/day\tgarrison\tcities/player: solo\t5\t10\t")
+	fmt.Fprintln(out, "rules\t1st city h\tcities held\ttop share\tcity flips\tblock flips/day\tday3 leader wins\tlast day\tlast hour\tidle\tacts\tkm/day\tgarrison\tpoints/player: solo\t5\t10\t")
 	for _, v := range variants {
 		m, err := average(v.cfg, *rounds)
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Fprintf(out, "%s\t%.0f\t%.0f%%\t%.0f%%\t%.1f\t%.2f\t%.0f%%\t%.0f%%\t%.0f%%\t%.0f%%\t%.1f\t%.1f\t%.0f\t%.2f\t%.2f\t%.2f\t\n",
-			v.name, m.FirstCity, 100*m.CitiesHeld, 100*m.TopShare, m.CityFlips, m.BlockFlips, 100*m.LateFlips,
-			100*m.led, 100*m.leaderWins, 100*m.IdleSessions, m.Actions, m.KmPerDay, m.MeanGarrison,
-			m.CitiesBySize[1]/2, m.CitiesBySize[5]/5, m.CitiesBySize[10]/10) // the town has two solo players
+		fmt.Fprintf(out, "%s\t%.0f\t%.0f%%\t%.0f%%\t%.1f\t%.2f\t%.0f%%\t%.0f%%\t%.0f%%\t%.0f%%\t%.1f\t%.1f\t%.0f\t%.1f%%\t%.1f%%\t%.1f%%\t\n",
+			v.name, m.FirstCity, 100*m.CitiesHeld, 100*m.TopShare, m.CityFlips, m.BlockFlips,
+			100*m.day3.rate(), 100*m.lastDay.rate(), 100*m.lastHour.rate(),
+			100*m.IdleSessions, m.Actions, m.KmPerDay, m.MeanGarrison,
+			100*m.PointsBySize[1]/2, 100*m.PointsBySize[5]/5, 100*m.PointsBySize[10]/10) // the town has two solo players
 	}
 	out.Flush()
 }
 
 type summary struct {
 	sim.Result
-	led, leaderWins float64
+	day3, lastDay, lastHour tally
 }
+
+// tally is how often a leader at some moment went on to win.
+type tally struct{ led, won int }
+
+func (t *tally) add(l sim.Lead) {
+	if l.Exists {
+		t.led++
+	}
+	if l.Won {
+		t.won++
+	}
+}
+
+func (t tally) rate() float64 { return float64(t.won) / float64(max(1, t.led)) }
 
 func average(cfg rules.Config, rounds int) (summary, error) {
 	results, errs := make([]sim.Result, rounds), make([]error, rounds)
@@ -75,9 +92,8 @@ func average(cfg rules.Config, rounds int) (summary, error) {
 		}()
 	}
 	wg.Wait()
-	s := summary{Result: sim.Result{CitiesBySize: map[int]float64{}}}
+	s := summary{Result: sim.Result{PointsBySize: map[int]float64{}}}
 	n := float64(rounds)
-	led, won := 0., 0.
 	for i, r := range results {
 		if errs[i] != nil {
 			return s, errs[i]
@@ -92,19 +108,12 @@ func average(cfg rules.Config, rounds int) (summary, error) {
 		s.Actions += r.Actions / n
 		s.KmPerDay += r.KmPerDay / n
 		s.MeanGarrison += r.MeanGarrison / n
-		for size, c := range r.CitiesBySize {
-			s.CitiesBySize[size] += c / n
+		for size, c := range r.PointsBySize {
+			s.PointsBySize[size] += c / n
 		}
-		if r.HadDay3Leader {
-			led++
-		}
-		if r.Day3LeaderWon {
-			won++
-		}
-	}
-	s.led = led / n
-	if led > 0 {
-		s.leaderWins = won / led
+		s.day3.add(r.Day3)
+		s.lastDay.add(r.LastDay)
+		s.lastHour.add(r.LastHour)
 	}
 	return s, nil
 }
