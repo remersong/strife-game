@@ -4,3 +4,17 @@
 *.out
 .env
 /review/
+
+# Unity: generated folders, and the Mapbox token it stores in Assets
+/client/Library/
+/client/Temp/
+/client/Logs/
+/client/obj/
+/client/Build/
+/client/Builds/
+/client/UserSettings/
+/client/*.csproj
+/client/*.sln
+/client/*.slnx
+/client/Assets/Resources/Mapbox/
+/client/Assets/Resources/Mapbox.meta
