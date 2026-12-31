@@ -32,6 +32,21 @@ Unity 6.3 LTS with the Mapbox Unity SDK behind our own map interface; Go
 server; Postgres with PostGIS; Redis; containers on Google Cloud; H3 hexagons
 for zones.
 
+## How the server works
+- Servers hold no game state. An action locks the player and one site or crate,
+  runs the rules engine, and commits, so any server can handle any player.
+- Garrisons are a count and a timestamp; crates appear when someone looks. No
+  timers run for places nobody is playing.
+- Rounds belong to an area, so each community has its own week, time zone and
+  standings. Carried troops do not cross between areas. (**proposed**)
+- Crates land only at landmarks, so they never pull people somewhere unvetted.
+- Only a player's latest position is stored, and it is never shown to others.
+- Live updates never include troop counts.
+
+## Before a public release
+Real sign-in (Apple and Google), rate limits, stronger GPS spoofing checks,
+leaving or removing people from teams, reviewed landmark data, account deletion.
+
 ## Open
 - How does the final day stay exciting? City hours count triple then, but in
   simulation whoever leads going into it still wins about 94% of the time (96%

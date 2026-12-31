@@ -242,7 +242,8 @@ func (w *World) at(s Site, now time.Time) Site {
 		s.asOf = now
 		return s
 	}
-	each := time.Hour / time.Duration(rate)
+	// Whole microseconds, so timestamps survive a round trip through Postgres.
+	each := max((time.Hour / time.Duration(rate)).Truncate(time.Microsecond), time.Microsecond)
 	made := int(now.Sub(s.asOf) / each)
 	s.Troops += made
 	s.asOf = s.asOf.Add(time.Duration(made) * each) // keep partial progress

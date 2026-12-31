@@ -1,0 +1,26 @@
+# Local development only. Ports avoid the defaults, which may be in use.
+name: strife
+services:
+  db:
+    image: imresamu/postgis:18-3.6 # PostGIS build with Apple Silicon support
+    environment:
+      POSTGRES_USER: strife
+      POSTGRES_PASSWORD: strife
+      POSTGRES_DB: strife
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U strife"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  redis:
+    image: redis:8-alpine
+    ports: ["127.0.0.1:6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+volumes:
+  db:
