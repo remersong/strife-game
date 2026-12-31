@@ -7,7 +7,8 @@ namespace Strife.World
     /// Things that move by themselves around the player: cars, boats and birds.
     public class Life : MonoBehaviour
     {
-        const int Cars = 46, Birds = 18;
+        static int Cars => Style.Board ? 24 : 46;
+        static int Birds => Style.Board ? 30 : 18;
         const float Range = 620;
 
         public MiniatureMap Look;
@@ -21,13 +22,18 @@ namespace Strife.World
         readonly List<Matrix4x4>[] batches = new List<Matrix4x4>[Paints.Length];
         readonly List<Matrix4x4> beams = new(), boats = new(), birds = new();
         Mesh[] carMeshes;
-        Mesh swan, bird;
+        Mesh swan, bird, cloud, drop;
+        Mesh[] balloons;
+        readonly List<Matrix4x4> one = new(), clouds = new(), drops = new();
 
         void Start()
         {
             carMeshes = System.Array.ConvertAll(Paints, Models.Car);
             for (var i = 0; i < batches.Length; i++) batches[i] = new();
             (swan, bird) = (Models.Swan(), Models.Bird());
+            if (!Style.Board) return;
+            (cloud, drop) = (Models.Cloud(), Models.Drop());
+            balloons = new[] { Models.Balloon(new(222, 104, 88, 255)), Models.Balloon(new(92, 150, 204, 255)), Models.Balloon(new(240, 188, 84, 255)) };
         }
 
         void Update()
@@ -36,6 +42,55 @@ namespace Strife.World
             Drive();
             Row();
             Fly();
+            if (!Style.Board) return;
+            Drift();
+            Spray();
+        }
+
+        // ---- only on the board
+
+        /// Balloons and cotton clouds, always far enough out to stay off the player.
+        void Drift()
+        {
+            Vector3 Ring(float angle, float far, float high) => Horizon.Bend(Around.position + new Vector3(Mathf.Cos(angle) * far, 0, Mathf.Sin(angle) * far)) + Vector3.up * high;
+            for (var i = 0; i < balloons.Length; i++)
+            {
+                one.Clear();
+                var t = Time.time;
+                one.Add(Matrix4x4.TRS(Ring(i * 2.1f + 1.2f + t * .006f, 330 + i * 70, 62 + i * 14 + 4 * Mathf.Sin(t * .3f + i)), Quaternion.Euler(2 * Mathf.Sin(t * .5f + i), t * 4 + i * 70, 0), Vector3.one * 2.1f));
+                Draw(balloons[i], one, Look.PieceMaterial, true);
+            }
+            clouds.Clear();
+            for (var i = 0; i < 9; i++)
+            {
+                var angle = i * .7f + Time.time * .004f;
+                clouds.Add(Matrix4x4.TRS(Ring(angle, 460 + i * 37 % 150, 88 + i * 29 % 46), Quaternion.Euler(0, -angle * Mathf.Rad2Deg + 90, 0), Vector3.one * (1.3f + i % 3 * .35f)));
+            }
+            Draw(cloud, clouds, Look.PieceMaterial, false);
+        }
+
+        /// A fountain on the nearest lake.
+        void Spray()
+        {
+            var (best, at) = (800f * 800, default(Vector3));
+            foreach (var tile in TileView.All)
+                if (tile.Moorings is { Count: > 0 })
+                {
+                    var p = tile.transform.TransformPoint(tile.Moorings[0]);
+                    if ((p - Around.position).sqrMagnitude < best) (best, at) = ((p - Around.position).sqrMagnitude, p);
+                }
+            if (at == default) return;
+            drops.Clear();
+            for (var i = 0; i < 330; i++)
+            {
+                var ring = i % 3;
+                float Luck(int k) => Mathf.Repeat(Mathf.Sin(i * 12.9898f + k * 78.233f) * 43758.55f, 1);
+                var life = Mathf.Repeat(Time.time * (.42f + ring * .06f) + Luck(1), 1);
+                // The outer rings are made of separate jets, the middle one is a plume.
+                float angle = ring == 0 ? Luck(2) * 6.283f : (Mathf.Floor(Luck(2) * 10) + .5f * ring) * .6283f, far = (1 + ring * 4.2f) * life * 1.6f, high = (24 - ring * 6.5f) * 4 * life * (1 - life) * .8f;
+                drops.Add(Matrix4x4.TRS(at + new Vector3(Mathf.Cos(angle) * far, high, Mathf.Sin(angle) * far), Quaternion.identity, Vector3.one * Mathf.Lerp(.75f, .3f, life)));
+            }
+            Draw(drop, drops, Look.PieceMaterial, false);
         }
 
         void Draw(Mesh mesh, List<Matrix4x4> at, Material material, bool shadow)
@@ -139,7 +194,7 @@ namespace Strife.World
         {
             boats.Clear();
             foreach (var tile in TileView.All)
-                for (var i = 0; tile.Moorings != null && i < tile.Moorings.Count; i++)
+                for (var i = Style.Board ? 1 : 0; tile.Moorings != null && i < tile.Moorings.Count; i++) // the first is for the fountain
                 {
                     float t = Time.time * .045f * (i % 2 * 2 - 1) + i * 2.1f, r = 9 + i % 3 * 5;
                     var at = tile.transform.TransformPoint(tile.Moorings[i]) + new Vector3(Mathf.Cos(t), 0, Mathf.Sin(t)) * r;
@@ -158,7 +213,7 @@ namespace Strife.World
             for (var i = 0; i < Birds; i++)
             {
                 var flock = i / 6;
-                float t = Time.time * .11f + flock * 2.2f, r = 120 + flock * 70;
+                float t = Time.time * .11f + flock * 2.2f, r = 120 + flock * (Style.Board ? 45 : 70);
                 var middle = Around.position + new Vector3(Mathf.Sin(flock * 2.4f + Time.time * .013f), 0, Mathf.Cos(flock * 1.7f + Time.time * .017f)) * 90;
                 var ahead = new Vector3(-Mathf.Sin(t), 0, Mathf.Cos(t));
                 var side = new Vector3(Mathf.Cos(t), 0, Mathf.Sin(t));

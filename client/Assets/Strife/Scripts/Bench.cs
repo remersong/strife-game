@@ -85,8 +85,17 @@ namespace Strife
                 got++;
             }
             var each = (UnityEngine.Time.realtimeSinceStartup - start) / frames * 1000;
-            Say($"{label}: {1000 / each:0} fps, frame {each:0.0} ms, cpu {cpu / Math.Max(1, got):0.0}, gpu {gpu / Math.Max(1, got):0.0}");
+            Say($"{label}: {1000 / each:0} fps, frame {each:0.0} ms, cpu {cpu / Math.Max(1, got):0.0}, gpu {gpu / Math.Max(1, got):0.0}{Phone}");
         }
+
+        #if UNITY_IOS && !UNITY_EDITOR
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern int StrifeHeat();
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern float StrifePace();
+        [System.Runtime.InteropServices.DllImport("__Internal")] static extern int StrifeAsked();
+        static string Phone => $", heat {StrifeHeat()}, iOS offers a frame every {StrifePace():0.0} ms (asked {StrifeAsked()})";
+        #else
+        static string Phone => "";
+        #endif
 
         static void Say(string text) => Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "BENCH {0}", text);
     }

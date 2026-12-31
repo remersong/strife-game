@@ -11,6 +11,26 @@ namespace Strife.World
         const int Batch = 500;
 
         public static bool ShowPlants = true;
+        static readonly List<Vector3> sites = new();
+        static float siteReach;
+
+        /// Keeps the given spots clear, so nothing grows through a landmark.
+        public static void KeepClear(IEnumerable<Vector3> spots, float reach)
+        {
+            sites.Clear();
+            sites.AddRange(spots);
+            siteReach = reach;
+            foreach (var view in All)
+                foreach (var g in view.groups) g.placed = false;
+        }
+
+        static bool Taken(Vector3 at)
+        {
+            foreach (var s in sites)
+                if ((s.x - at.x) * (s.x - at.x) + (s.z - at.z) * (s.z - at.z) < siteReach * siteReach) return true;
+            return false;
+        }
+
         public static readonly List<TileView> All = new();
 
         class Group { public Prop kind; public Vector3 center; public Matrix4x4[] local, world; public Bounds bounds; public bool placed; }
@@ -99,13 +119,18 @@ namespace Strife.World
                 if (!g.placed)
                 {
                     var toWorld = transform.localToWorldMatrix;
-                    for (var i = 0; i < g.local.Length; i++) g.world[i] = toWorld * g.local[i];
+                    for (var i = 0; i < g.local.Length; i++) 
+                    {
+                        g.world[i] = toWorld * g.local[i];
+                        // Shrunk to nothing, but kept in its place.
+                        if (Taken(g.world[i].GetColumn(3))) g.world[i] *= Matrix4x4.Scale(Vector3.one * .0001f);
+                    }
                     g.placed = true;
                 }
-                if (seen) Graphics.RenderMeshInstanced(new RenderParams(kind.leafy ? look.PlantMaterial : look.PieceMaterial) { worldBounds = g.bounds, receiveShadows = true, shadowCastingMode = ShadowCastingMode.Off }, mesh, 0, g.world);
+                if (seen) Graphics.RenderMeshInstanced(new RenderParams(kind.house ? look.BuildingMaterial : kind.leafy ? look.PlantMaterial : look.PieceMaterial) { worldBounds = g.bounds, receiveShadows = true, shadowCastingMode = ShadowCastingMode.Off }, mesh, 0, g.world);
                 // The simple shape is plenty for a shadow.
                 if (kind.shadow && away < 480)
-                    Graphics.RenderMeshInstanced(new RenderParams(look.PlantMaterial) { worldBounds = g.bounds, shadowCastingMode = ShadowCastingMode.ShadowsOnly }, kind.far, 0, g.world);
+                    Graphics.RenderMeshInstanced(new RenderParams(kind.house ? look.BuildingMaterial : look.PlantMaterial) { worldBounds = g.bounds, shadowCastingMode = ShadowCastingMode.ShadowsOnly }, kind.far, 0, g.world);
                 if (g.kind == Prop.Lamp && night > .05f)
                     Graphics.RenderMeshInstanced(new RenderParams(look.GlowMaterial) { worldBounds = g.bounds }, look.LampGlow, 0, g.world);
             }

@@ -72,7 +72,7 @@ namespace Strife.World
     }
 
     /// Small things repeated all over a tile.
-    public enum Prop { Round, Tall, Palm, Bush, Tuft, Lamp }
+    public enum Prop { Round, Tall, Palm, Bush, Tuft, Lamp, House }
 
     /// Turns one raw map tile into miniature scenery. Runs on any thread.
     /// Units are map units: meters, stretched by Web Mercator.
@@ -86,8 +86,10 @@ namespace Strife.World
         const int Cells = 512;
         const byte Free = 0, Grass = 1, Blocked = 2;
         readonly byte[] cells = new byte[Cells * Cells];
+        byte[] lawns; // as cells, before anything is built on them
         readonly float size, unit; // tile width, and one real meter
-        readonly bool palms;
+        readonly bool palms, board; // board: only simple wooden shapes
+        readonly List<(Vector2 at, float reach)> houses = new();
         readonly System.Random random;
 
         // Soft and close together, so that game pieces are the brightest things around.
@@ -98,9 +100,9 @@ namespace Strife.World
 
         static Color32 Hex(int c) => new((byte)(c >> 16), (byte)(c >> 8), (byte)c, 255);
 
-        public TileMesher(float size, float unit, double latitude, int seed)
+        public TileMesher(float size, float unit, double latitude, int seed, bool board)
         {
-            (this.size, this.unit) = (size, unit);
+            (this.size, this.unit, this.board) = (size, unit, board);
             palms = Math.Abs(latitude) < 35;
             random = new System.Random(seed);
         }
@@ -114,12 +116,13 @@ namespace Strife.World
             for (var y = 0; y <= grid; y++)
             for (var x = 0; x <= grid; x++)
             {
-                var k = Ground.Add(new(size * x / grid, 0, -size * y / grid), Vector3.up, Land, new(0, 0, 0, .5f));
+                var k = Ground.Add(new(size * x / grid, 0, -size * y / grid), Vector3.up, board ? Hex(0xD3DDAE) : Land, new(0, 0, 0, .5f));
                 if (x == grid || y == grid) continue;
                 Ground.Triangles.AddRange(new[] { k, k + 1, k + grid + 2, k, k + grid + 2, k + grid + 1 });
             }
             Each(tile, "landuse", GeomType.POLYGON, (kind, _, rings) => LandUse(kind, rings));
             Each(tile, "water", GeomType.POLYGON, (_, _, rings) => Lake(rings));
+            lawns = (byte[])cells.Clone();
             Each(tile, "road", GeomType.LINESTRING, Road);
             Each(tile, "building", GeomType.POLYGON, Building);
             Each(tile, "road", GeomType.LINESTRING, StreetTrees);
@@ -186,6 +189,12 @@ namespace Strife.World
                 _ => (default(Color32), 0f, Free),
             };
             if (height == 0) return;
+            if (board)
+            {
+                if (kind is "parking" or "agriculture") return;
+                color = kind == "sand" ? color : Hex(0xA3CB78);
+                if (kind == "pitch") plant = Free;
+            }
             Fill(Ground, rings, height * unit, color, new(0, 0, 0, plant == Free ? 0 : 1), true);
             if (plant != Free) Mark(rings, plant);
         }
@@ -230,6 +239,22 @@ namespace Strife.World
             var (half, color, rank) = RoadStyle(kind);
             foreach (var line in lines)
             {
+                if (board)
+                {
+                    // Pale strips set into the board, and only the ones that matter.
+                    if (half > 0 && rank > 1)
+                    {
+                        Ribbon(line, half + .8f, .30f + rank * .01f, Hex(rank > 3 ? 0xF1E2BE : 0xF6EDD6), 0);
+                        MarkLine(line, half + 2);
+                        Streets.Add((line.ConvertAll(p => new Vector3(p.x, .38f * unit, p.y)), half));
+                    }
+                    else if (kind is "path" or "pedestrian" && line.Count > 1 && OnLawn(line))
+                    {
+                        Ribbon(line, 1.3f, .22f, Hex(0xF1E6C6), 0);
+                        MarkLine(line, 1.5f);
+                    }
+                    continue;
+                }
                 if (kind is "path" or "pedestrian" or "track")
                 {
                     Ribbon(line, 1.1f, .22f, Trail, 0);
@@ -305,6 +330,11 @@ namespace Strife.World
             float height = Mathf.Max(Number("height"), 3.2f), bottom = Number("min_height");
             var area = -Area(rings[0]) / (unit * unit);
             if (area < 12) return;
+            if (board)
+            {
+                Block(rings[0], area, height);
+                return;
+            }
             float around = 0;
             for (var i = 0; i < rings[0].Count; i++) around += (rings[0][i] - rings[0][(i + 1) % rings[0].Count]).magnitude / unit;
 
@@ -392,6 +422,83 @@ namespace Strife.World
             }
         }
 
+        /// Homes become little wooden houses, all from the same mold, and
+        /// anything larger a plain block with rounded edges.
+        void Block(List<Vector2> ring, float area, float height)
+        {
+            if (area < 45) return;
+            var center = Vector2.zero;
+            var (longest, along) = (0f, Vector2.up);
+            var cut = false;
+            for (var i = 0; i < ring.Count; i++)
+            {
+                var (a, b) = (ring[i], ring[(i + 1) % ring.Count]);
+                center += a / ring.Count;
+                cut |= OnEdge(a, b);
+                if ((b - a).magnitude > longest) (longest, along) = ((b - a).magnitude, b - a);
+            }
+            if (area < 480 && height < 13)
+            {
+                if (cut) return;
+                var scale = Mathf.Clamp(Mathf.Sqrt(area) / 12.5f, .85f, 1.35f) * unit;
+                var reach = 6.2f * scale;
+                foreach (var h in houses)
+                    if ((h.at - center).sqrMagnitude < (h.reach + reach) * (h.reach + reach)) return;
+                houses.Add((center, reach));
+                Mark(new() { ring }, Blocked);
+                // A garden around it.
+                var ahead = along.normalized * 8.2f * scale;
+                var side = new Vector2(ahead.y, -ahead.x) * .82f;
+                var garden = Clip(new() { center - ahead * .7f - side, center - ahead - side * .6f, center - ahead + side * .6f, center - ahead * .7f + side,
+                    center + ahead * .7f + side, center + ahead + side * .6f, center + ahead - side * .6f, center + ahead * .7f - side });
+                if (garden.Count > 2) Fill(Ground, new() { garden }, .14f * unit, Hex(0xB4D088), new(0, 0, 0, 1));
+                Props.Add((Prop.House, new(center.x, .1f * unit, center.y), scale, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg));
+                return;
+            }
+            // Smooth away every small corner.
+            ring = new(ring);
+            while (ring.Count > 4)
+            {
+                var (least, which) = (3.2f * unit, -1);
+                for (var i = 0; i < ring.Count; i++)
+                {
+                    Vector2 a = ring[(i + ring.Count - 1) % ring.Count], b = ring[i], c = ring[(i + 1) % ring.Count];
+                    if (OnEdge(a, b) || OnEdge(b, c)) continue;
+                    var d = (c - a).normalized;
+                    var off = Mathf.Abs((b.x - a.x) * d.y - (b.y - a.y) * d.x);
+                    if (off < least) (least, which) = (off, i);
+                }
+                if (which < 0) break;
+                ring.RemoveAt(which);
+            }
+            var rings = new List<List<Vector2>> { ring };
+            Mark(rings, Blocked);
+            var top = Mathf.Clamp(5 + height * .5f, 7, 42) * unit;
+            var wall = Hex(0xF4E9D2);
+            var painted = Hex(0xDDBF92);
+            List<Vector2> low = ring, cap = Inset(ring, 1.1f * unit) ?? Inset(ring, .5f * unit);
+            var shoulder = cap == null ? top : top - 1.1f * unit;
+            void Band(List<Vector2> from, float y1, List<Vector2> to, float y2, Color32 color, float kind)
+            {
+                var run = 0f;
+                for (var i = 0; i < from.Count; i++)
+                {
+                    var j = (i + 1) % from.Count;
+                    var (a, b) = (from[i], from[j]);
+                    var length = (b - a).magnitude;
+                    if (length < .01f || OnEdge(ring[i], ring[j])) continue;
+                    var left = new Vector3(a.y - b.y, 0, b.x - a.x) / length;
+                    var normal = kind == 4 ? left : (left + Vector3.up).normalized;
+                    int Put(Vector2 p, float y, float u) => Buildings.Add(new(p.x, y, p.y), normal, color, new(u, y / unit, shoulder / unit, kind));
+                    Quad(Put(a, y1, run), Put(b, y1, run + length / unit), Put(to[j], y2, run + length / unit), Put(to[i], y2, run));
+                    run = (run + length / unit) % 170;
+                }
+            }
+            Band(ring, 0, ring, shoulder, wall, 4);
+            if (cap != null) Band(ring, shoulder, cap, top, painted, 3);
+            Fill(Buildings, new() { cap ?? ring }, top, painted, new(0, 0, .5f, 3));
+        }
+
         /// A small box lined up with a building's first wall.
         void Box(Vector2 at, List<Vector2> ring, float wide, float deep, float low, float high, Color32 color)
         {
@@ -461,7 +568,7 @@ namespace Strife.World
         void StreetTrees(string kind, Dictionary<string, object> props, List<List<Vector2>> lines)
         {
             if (kind is not ("street" or "tertiary" or "secondary")) return;
-            var offset = (RoadStyle(kind).half + 3.6f) * unit;
+            var offset = (RoadStyle(kind).half + (board ? 4.4f : 3.6f)) * unit;
             var palmStreet = palms && random.NextDouble() < .3;
             foreach (var line in lines)
             {
@@ -471,7 +578,7 @@ namespace Strife.World
                 {
                     var length = (line[i] - line[i - 1]).magnitude;
                     var dir = (line[i] - line[i - 1]) / Mathf.Max(length, .01f);
-                    for (; lamp < length; lamp += 38 * unit, left = -left)
+                    for (; lamp < length; lamp += (board ? 60 : 38) * unit, left = -left)
                     {
                         var p = line[i - 1] + dir * lamp + new Vector2(-dir.y, dir.x) * left * (offset - 2.6f * unit);
                         if (p.x > 0 && p.x < size && p.y < 0 && p.y > -size)
@@ -485,7 +592,7 @@ namespace Strife.World
                     var (a, b) = (line[i - 1], line[i]);
                     var length = (b - a).magnitude;
                     var dir = (b - a) / Mathf.Max(length, .01f);
-                    for (; wait < length; wait += Next(11, 26) * unit)
+                    for (; wait < length; wait += Next(11, 26) * unit * (board ? 2 : 1))
                     {
                         var side = random.Next(2) * 2 - 1;
                         TryPlant(a + dir * wait + new Vector2(-dir.y, dir.x) * side * offset, palmStreet ? Prop.Palm : Prop.Round, Next(.95f, 1.4f), false);
@@ -497,7 +604,7 @@ namespace Strife.World
 
         void Greenery()
         {
-            var step = 8.5f * unit;
+            var step = (board ? 11 : 8.5f) * unit;
             for (var x = step / 2; x < size; x += step)
             for (var y = step / 2; y < size; y += step)
             {
@@ -507,11 +614,12 @@ namespace Strife.World
                 if (CellAt(at) == Free)
                 {
                     // Backyards.
-                    if (random.NextDouble() < clump * .8f)
-                        TryPlant(at, pick < .45 ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
+                    if (random.NextDouble() < clump * (board ? .5f : .8f))
+                        TryPlant(at, pick < (board ? .1 : .45) ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
                 }
                 else if (clump > .4f) TryPlant(at, palms && pick < .12 ? Prop.Palm : pick < .3 ? Prop.Tall : pick < .5 ? Prop.Bush : Prop.Round, Next(1, 1.7f), true);
             }
+            if (board) return;
             step = 3.6f * unit;
             for (var x = step / 2; x < size; x += step)
             for (var y = step / 2; y < size; y += step)
@@ -520,6 +628,21 @@ namespace Strife.World
                 var cell = CellAt(at);
                 if (cell == Grass || cell == Free && random.NextDouble() < .3) TryPlant(at, Prop.Tuft, Next(.7f, 1.5f), cell == Grass);
             }
+        }
+
+        /// Whether most of a line lies in a park.
+        bool OnLawn(List<Vector2> line)
+        {
+            var hits = 0;
+            const int tries = 9;
+            for (var i = 0; i < tries; i++)
+            {
+                var t = (i + .5f) / tries * (line.Count - 1);
+                var p = Vector2.Lerp(line[(int)t], line[(int)t + 1], t % 1);
+                int x = Mathf.FloorToInt(p.x / size * Cells), y = Mathf.FloorToInt(-p.y / size * Cells);
+                if (x >= 0 && y >= 0 && x < Cells && y < Cells && lawns[y * Cells + x] == Grass) hits++;
+            }
+            return hits > tries / 2;
         }
 
         byte CellAt(Vector2 at) =>

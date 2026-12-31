@@ -79,6 +79,7 @@ namespace Strife
                 under.transform.SetParent(label, false);
                 labels.Add((label, site.position + Vector3.up * 66, new[] { text, under }));
             }
+            if (Style.Board) TileView.KeepClear(pieces.ConvertAll(p => p.at), 15);
         }
 
         static TextMesh Write(Transform on, string words, Color32 color, Vector3 offset)

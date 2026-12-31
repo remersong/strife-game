@@ -10,11 +10,22 @@ namespace Strife.World
         static readonly Color32 Bark = new(150, 116, 88, 255);
 
         /// How one kind of prop is drawn: in detail nearby, simply far away.
-        public class Look { public Mesh near, far; public float nearRange, farRange; public bool shadow, leafy; }
+        public class Look { public Mesh near, far; public float nearRange, farRange; public bool shadow, leafy, house; }
 
         /// In the order of the Prop enum.
-        public static Look[] Props()
+        public static Look[] Props(bool board)
         {
+            if (board)
+                return new Look[]
+                {
+                    new() { near = Lollipop(16, 10), far = Lollipop(8, 5), nearRange = 300, farRange = 1.2f, shadow = true, leafy = true },
+                    new() { near = Cones(16), far = Cones(7), nearRange = 300, farRange = 1.2f, shadow = true, leafy = true },
+                    new() { near = Palm(), far = Palm(), nearRange = 420, farRange = 1, shadow = true, leafy = true },
+                    new() { near = Dome(14, 8), far = Dome(7, 4), nearRange = 260, farRange = .5f, leafy = true },
+                    new(),
+                    new() { near = Lamp(), nearRange = 420 },
+                    new() { near = House(), far = House(), nearRange = 420, farRange = 4, shadow = true, house = true },
+                };
             Color32 leaf = new(142, 170, 98, 255), pine = new(104, 142, 104, 255), bush = new(152, 176, 106, 255);
             return new Look[]
             {
@@ -24,6 +35,7 @@ namespace Strife.World
                 new() { near = Shrub(bush, true), far = Shrub(bush, false), nearRange = 260, farRange = .5f, leafy = true },
                 new() { near = Tuft(), nearRange = 130, leafy = true },
                 new() { near = Lamp(), nearRange = 420 },
+                new(), // houses are only on the board
             };
         }
 
@@ -34,6 +46,106 @@ namespace Strife.World
             Crown(b, new(0, 4.7f, 0), new(2.6f, 2.3f, 2.6f), green, cards ? 26 : 0, 1);
             Crown(b, new(1.3f, 3.7f, .8f), new(1.7f, 1.4f, 1.7f), green, cards ? 12 : 0, 2);
             Crown(b, new(-1.2f, 3.9f, -.9f), new(1.8f, 1.5f, 1.8f), green, cards ? 12 : 0, 3);
+            return b.ToMesh();
+        }
+
+        // ---- turned and painted wood
+
+        static readonly Color32 Peg = new(196, 150, 104, 255);
+
+        static Mesh Lollipop(int around, int up)
+        {
+            var b = new MeshBuffer();
+            Lathe(b, Peg, around / 2, Vector3.zero, 0, (.5f, 0), (.42f, 3));
+            Ball(b, new(0, 5, 0), new(2.7f, 2.7f, 2.7f), new(126, 178, 92, 255), around, up, 1, 0);
+            return b.ToMesh();
+        }
+
+        static Mesh Cones(int around)
+        {
+            var b = new MeshBuffer();
+            Lathe(b, Peg, around / 2, Vector3.zero, 0, (.45f, 0), (.45f, 1.6f));
+            var green = new Color32(88, 146, 104, 255);
+            Lathe(b, green, around, Vector3.zero, 1, (0, 1.4f), (2.4f, 1.4f), (2.4f, 1.7f), (.9f, 4.3f));
+            Lathe(b, green, around, Vector3.zero, 1, (.9f, 3.9f), (1.9f, 3.9f), (1.9f, 4.2f), (0, 8.2f));
+            return b.ToMesh();
+        }
+
+        static Mesh Dome(int around, int up)
+        {
+            var b = new MeshBuffer();
+            Ball(b, new(0, .5f, 0), new(1.4f, 1.1f, 1.4f), new(146, 188, 104, 255), around, up, 1, 0);
+            return b.ToMesh();
+        }
+
+        /// The one house every home is made from. For the building shader:
+        /// w is 5 for walls, 6 for windows and 7 for the roof.
+        static Mesh House()
+        {
+            var b = new MeshBuffer();
+            Color32 wall = new(250, 240, 220, 255), roof = new(221, 191, 146, 255), pane = new(150, 128, 104, 255);
+            const float x = 3.6f, z = 4.6f, eave = 4.2f, ridge = 7.6f;
+            void Face(Color32 color, float kind, Vector3 normal, params Vector3[] p)
+            {
+                var first = b.Points.Count;
+                foreach (var v in p) b.Add(v, normal.normalized, color, new(0, v.y, .5f, kind));
+                for (var i = 2; i < p.Length; i++) b.Triangle(first, first + i - 1, first + i);
+            }
+            for (var s = -1; s <= 1; s += 2)
+            {
+                Face(wall, 5, new(s, 0, 0), new(s * x, 0, -z), new(s * x, 0, z), new(s * x, eave, z), new(s * x, eave, -z));
+                Face(wall, 5, new(0, 0, s), new(-x, 0, s * z), new(x, 0, s * z), new(x, eave, s * z), new(0, ridge, s * z), new(-x, eave, s * z));
+                // One window on each side, and a door in front.
+                foreach (var at in new[] { -2f, 2 })
+                    Face(pane, 6, new(s, 0, 0), new(s * (x + .04f), 1.5f, at - .7f), new(s * (x + .04f), 1.5f, at + .7f), new(s * (x + .04f), 3.1f, at + .7f), new(s * (x + .04f), 3.1f, at - .7f));
+                Face(pane, 6, new(0, 0, s), new(-.8f, s > 0 ? 0 : 1.5f, s * (z + .04f)), new(.8f, s > 0 ? 0 : 1.5f, s * (z + .04f)), new(.8f, 3, s * (z + .04f)), new(-.8f, 3, s * (z + .04f)));
+                // A thick slab of roof on each side.
+                const float over = .7f, thick = .75f;
+                var slope = (ridge - eave) / x;
+                Vector3 low = new(s * (x + over), eave - over * slope, 0), high = new(0, ridge, 0), up = Vector3.up * thick, end = Vector3.forward * (z + over);
+                var n = new Vector3(s * slope, 1, 0);
+                Face(roof, 7, n, low + up - end, low + up + end, high + up + end, high + up - end);
+                Face(roof, 7, -n, low - end, low + end, high + end, high - end);
+                Face(roof, 7, new(s, .2f, 0), low - end, low + end, low + up + end, low + up - end);
+                for (var e = -1; e <= 1; e += 2) Face(roof, 7, new(0, 0, e), low + end * e, high + end * e, high + up + end * e, low + up + end * e);
+            }
+            return b.ToMesh();
+        }
+
+        public static Mesh Balloon(Color32 color)
+        {
+            var b = new MeshBuffer();
+            Color32 cream = new(252, 244, 226, 255), rope = new(150, 112, 78, 255);
+            // Stripes from bottom to top around an egg shape.
+            for (var i = 0; i < 12; i++)
+            {
+                (float, float) At(int k)
+                {
+                    var t = k / 12f;
+                    return (6.2f * Mathf.Pow(Mathf.Sin(Mathf.PI * (.09f + .91f * t)), .8f) * (.72f + .34f * t), 5 + 14 * t);
+                }
+                Lathe(b, i / 2 % 2 == 0 ? color : cream, 22, Vector3.zero, 0, At(i), At(i + 1));
+            }
+            Lathe(b, rope, 10, Vector3.zero, 0, (0, 0), (1.1f, 0), (1.3f, 1.8f), (0, 1.8f));
+            for (var i = 0; i < 4; i++) Lathe(b, rope, 3, Quaternion.Euler(0, i * 90, 0) * new Vector3(1.05f, 0, 0), 0, (.07f, 1.8f), (.07f, 5.4f));
+            return b.ToMesh();
+        }
+
+        public static Mesh Cloud()
+        {
+            var b = new MeshBuffer();
+            Color32 white = new(255, 255, 255, 255);
+            Ball(b, new(0, 0, 0), new(11, 6.5f, 8), white, 16, 10, 0, 0);
+            Ball(b, new(-10, -1.6f, 1), new(8, 4.6f, 6), white, 14, 8, 0, 0);
+            Ball(b, new(10, -1.4f, -1), new(8.5f, 5, 6.5f), white, 14, 8, 0, 0);
+            Ball(b, new(17, -2.8f, 0), new(5, 3, 4), white, 12, 7, 0, 0);
+            return b.ToMesh();
+        }
+
+        public static Mesh Drop()
+        {
+            var b = new MeshBuffer();
+            Ball(b, Vector3.zero, Vector3.one, new(236, 250, 255, 255), 7, 5, 0, 0);
             return b.ToMesh();
         }
 
@@ -246,10 +358,15 @@ namespace Strife.World
             Lathe(b, gold, 6, Vector3.zero, 0, (.35f, foot), (.3f, pole), (.8f, pole + .5f), (0, pole + 1.3f));
             for (var side = -1; side <= 1; side += 2)
             {
-                var a = b.Add(new(.2f, pole - .4f, side * .06f), Vector3.forward * side, color, default);
-                var c = b.Add(new(.2f, pole - .4f - cloth * .75f, side * .06f), Vector3.forward * side, color, default);
-                var d = b.Add(new(cloth, pole - .4f - cloth * .375f, side * .06f), Vector3.forward * side, color, default);
-                b.Triangle(a, c, d);
+                // In strips, so that it can wave.
+                const int strips = 8;
+                int Put(float t, float edge) => b.Add(new(Mathf.Lerp(.2f, cloth, t), pole - .4f - cloth * .375f * (1 + edge * (1 - t)), side * .06f), Vector3.forward * side, color, new(t * cloth, 0, 0, 0));
+                for (var i = 0; i < strips; i++)
+                {
+                    float t = i / (float)strips, u = (i + 1) / (float)strips;
+                    var (p, q, r, v) = (Put(t, -1), Put(t, 1), Put(u, 1), Put(u, -1));
+                    b.Triangle(p, q, r); b.Triangle(p, r, v);
+                }
             }
             return b.ToMesh();
         }

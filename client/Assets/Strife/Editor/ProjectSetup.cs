@@ -256,7 +256,12 @@ namespace Strife.Editor
             var label = Label(button, 17);
             label.color = new Color(.08f, .09f, .11f);
 
+            var look = Child("Look", safe, Vector2.one, Vector2.one, new Vector2(-136, -96), new Vector2(-16, -60));
+            look.gameObject.AddComponent<Image>().color = new Color(.08f, .09f, .11f, .85f);
+
             var hud = canvas.AddComponent<Hud>();
+            hud.LookLabel = Label(look, 14);
+            hud.SwitchLook = look.gameObject.AddComponent<Button>();
             hud.Map = map;
             hud.Location = locations;
             hud.AreaName = areaName;
@@ -307,7 +312,7 @@ namespace Strife.Editor
     public static class Preview
     {
         const string Key = "strife-preview";
-static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (3200, 0, 11), (210, 200, 20.5f) };
+static readonly (float distance, float heading, float hour)[] Shots = { (210, 20, 15), (420, -30, 16.2f), (3200, 0, 11), (210, 200, 20.5f), (6800, 0, 14) };
         static double next;
         static int shot;
 

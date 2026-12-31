@@ -1,6 +1,7 @@
 using Mapbox.BaseModule.Map;
 using Mapbox.Example.Scripts.Map;
 using Mapbox.LocationModule;
+using Strife.World;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -17,8 +18,8 @@ namespace Strife
         public MapboxMapBehaviour Map;
         public LocationProviderFactory Location;
         public string AreaName;
-        public Text Status, ButtonLabel;
-        public Button Switch;
+        public Text Status, ButtonLabel, LookLabel;
+        public Button Switch, SwitchLook;
         public RectTransform Safe;
 
         bool visiting;
@@ -32,6 +33,12 @@ namespace Strife
             visiting = PlayerPrefs.GetInt(VisitKey, 1) == 1;
             Location.LocationProviderType = visiting ? LocationProviderType.StaticLocationProvider : LocationProviderType.UnityLocationProvider;
             ButtonLabel.text = visiting ? "Go to my location" : "Go to " + AreaName;
+            LookLabel.text = Style.Board ? "Board game" : "Miniature";
+            SwitchLook.onClick.AddListener(() =>
+            {
+                Style.Switch();
+                SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+            });
             Switch.onClick.AddListener(() =>
             {
                 PlayerPrefs.SetInt(VisitKey, visiting ? 0 : 1);

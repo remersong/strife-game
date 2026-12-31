@@ -27,9 +27,42 @@ Shader "Strife/Miniature"
             UNITY_VERTEX_INPUT_INSTANCE_ID
         };
 
+        /// How far a piece has come up out of the board, a little past 1 as it pops into place.
+        float Risen(float2 root)
+        {
+            float t = saturate((_Board.y - distance(root, _Horizon.xy)) / 90) - 1;
+            return 1 + t * t * (2.9 * t + 1.9);
+        }
+
+        /// Pieces between the player and the camera sink away.
+        float Clear(float2 root)
+        {
+            float2 sight = _WorldSpaceCameraPos.xz - _Horizon.xy;
+            float along = saturate(dot(root - _Horizon.xy, sight) / max(1, dot(sight, sight)));
+            return max(_Horizon.w * 2, smoothstep(9, 16, distance(root, _Horizon.xy + sight * along) + along * 30));
+        }
+
         float3 WorldPosition(Attributes v)
         {
+            #if _KIND_PIECE
+            v.position.z += _Board.x * sin(_Time.y * 4.5 - v.data.x * 0.75) * v.data.x * 0.09; // flags
+            #endif
             float3 p = TransformObjectToWorld(v.position.xyz);
+            #if _KIND_PLANT || _KIND_BUILDING
+            if (_Board.x > 0.5)
+            {
+                #if _KIND_BUILDING
+                if (v.data.w < 4.5)
+                {
+                    float up = Risen(p.xz);
+                    p.y = p.y * up - 4 * step(up, 0.02);
+                    return p;
+                }
+                #endif
+                float3 root = TransformObjectToWorld(float3(0, 0, 0));
+                p = root + (p - root) * Risen(root.xz) * min(1, Clear(root.xz));
+            }
+            #endif
             #if _KIND_PLANT
             float lean = min(v.position.y, 8) * 0.028;
             p.xz += lean * float2(sin(_Time.y * 1.4 + p.x * 0.09 + p.z * 0.03), cos(_Time.y * 1.1 + p.z * 0.08));
@@ -79,6 +112,9 @@ Shader "Strife/Miniature"
                 #if _KIND_PLANT
                 float3 root = TransformObjectToWorld(float3(0, 0, 0));
                 o.extra = half2(frac(sin(dot(root.xz, float2(12.9, 78.2))) * 437.5) - 0.5, v.position.y);
+                #elif _KIND_BUILDING
+                float3 base = TransformObjectToWorld(float3(0, 0, 0));
+                o.extra.x = frac(sin(dot(floor(base.xz), float2(12.9, 78.2))) * 437.5);
                 #endif
                 return o;
             }
@@ -96,7 +132,12 @@ Shader "Strife/Miniature"
                 float3 player = float3(_Horizon.x, 4, _Horizon.y), sight = _WorldSpaceCameraPos - player;
                 float along = saturate(dot(i.world - player, sight) / dot(sight, sight));
                 float off = distance(i.world, player + sight * along) - lerp(15, 7, along);
-                if (i.world.y > 0.7 && _Horizon.w < 0.5)
+                #if _KIND_PLANT
+                bool solid = _Board.x > 0.5;
+                #else
+                bool solid = i.data.w > 4.5;
+                #endif
+                if (!solid && i.world.y > 0.7 && _Horizon.w < 0.5)
                     clip(off - frac(52.9829 * frac(dot(floor(i.clip.xy), float2(0.06711, 0.00584)))) * 3);
                 #endif
                 half3 view = toEye / away;
@@ -111,9 +152,9 @@ Shader "Strife/Miniature"
                     clip(leaf.a - 0.42);
                     albedo *= leaf.r * 1.28;
                 }
-                albedo *= 1 + i.extra.x * half3(0.42, 0.2, 0.25);
-                albedo *= lerp(0.66, 1.06, saturate(i.extra.y / 5));
-                through = 0.35;
+                albedo *= 1 + i.extra.x * half3(0.42, 0.2, 0.25) * (1 - 0.35 * _Board.x);
+                albedo *= lerp(0.66 + 0.2 * _Board.x, 1.06, saturate(i.extra.y / 5));
+                through = 0.35 * (1 - _Board.x);
                 #endif
 
                 // Who holds this land, and how close its border is.
@@ -124,7 +165,8 @@ Shader "Strife/Miniature"
 
                 #if _KIND_GROUND
                 half4 broad = Noise(i.world.xz * 0.0045), fine = Noise(i.world.xz * 0.031);
-                if (i.data.w > 0.4)
+                if (_Board.x > 0.5) albedo *= 0.97 + 0.07 * smoothstep(0.42, 0.58, Noise(i.world.xz * 0.0022).a);
+                else if (i.data.w > 0.4)
                 {
                     half near = saturate(1.6 - away / 420);
                     half blades = Noise(i.world.xz * 0.055).b * 0.6 + Noise(i.world.zx * 0.11 + 0.37).b * 0.4;
@@ -153,7 +195,22 @@ Shader "Strife/Miniature"
 
                 #if _KIND_BUILDING
                 albedo *= lerp(0.8, 1, saturate(i.data.y / 6)); // darker near the ground, as in a real corner
-                if (i.data.w > 2.5)
+                if (_Board.x > 0.5)
+                {
+                    bool roof = i.data.w > 6.5 || i.data.w < 3.5;
+                    if (roof) albedo = lerp(albedo, owner.rgb * 1.05 + 0.03, owner.a * 0.92);
+                    else if (i.data.w > 5.5) glow = step(0.35, frac(i.extra.x * 7 + round(normal.x) * 0.37 + round(normal.z) * 0.61)) * _Night * half3(1, 0.62, 0.26) * 1.7;
+                    else if (i.data.w < 4.5)
+                    {
+                        // Large windows, which only show when lit.
+                        float2 cell = float2(i.data.x / 4.6, (i.data.y - 1) / 4), at = abs(frac(cell) - 0.5), blur = fwidth(cell) + 0.01;
+                        float2 pane = 1 - smoothstep(0.24 - blur, 0.24 + blur, at);
+                        float lit = pane.x * pane.y * step(0, cell.y) * step(floor(cell.y) + 1, i.data.z / 4 - 0.2) * saturate(1.8 - max(blur.x, blur.y) * 3);
+                        albedo *= 1 - lit * 0.16;
+                        glow = lit * step(0.55, Hash(floor(cell) + 3)) * _Night * half3(1, 0.62, 0.26) * 1.7;
+                    }
+                }
+                else if (i.data.w > 2.5)
                 {
                     half3 painted = owner.rgb * lerp(0.72, 1.12, i.data.z) + 0.05;
                     albedo = lerp(albedo, painted, owner.a * lerp(0.62, 0.85, _Horizon.w));
@@ -185,6 +242,23 @@ Shader "Strife/Miniature"
                 albedo = lerp(half3(0.06, 0.36, 0.42), half3(0.16, 0.56, 0.56), lerp(saturate(a.a * 0.6 + b.r * 0.5), Noise(w * 0.0023).a, _Horizon.w * 0.85));
                 normal = normalize(lerp(normal, half3(0, 1, 0), _Horizon.w * 0.8));
                 shine = 1;
+                if (_Board.x > 0.5)
+                {
+                    // Smooth resin, with a few slow painted ripples.
+                    float2 ripple = SAMPLE_TEXTURE2D_LOD(_WorldNoise, sampler_WorldNoise, w * 0.0028 + _Time.y * 0.0022, 3.5).rg;
+                    // Short dashes riding along slow rows.
+                    float2 row = float2(w.x / 24 + ripple.y, w.y / 11 + ripple.x * 2.5 + _Time.y * 0.12);
+                    row.x += floor(row.y) * 0.37;
+                    float2 dash = frac(row) - 0.5;
+                    float pick = Hash(floor(row)), soft = fwidth(row.y) + 0.02;
+                    float swell = 0.5 + 0.5 * sin(_Time.y * 0.7 + pick * 40);
+                    float shape = abs(dash.y + dash.x * dash.x * 1.6) - 0.045 * saturate(1 - abs(dash.x) / (0.1 + 0.3 * swell));
+                    half paint = (1 - smoothstep(0, soft, shape)) * step(abs(dash.x), 0.1 + 0.3 * swell) * step(0.72, pick) * swell * (1 - _Horizon.w) * saturate(1.5 - away / 600);
+                    albedo = lerp(half3(0.10, 0.46, 0.56), half3(0.17, 0.58, 0.64), smoothstep(0.3, 0.7, ripple.x));
+                    albedo = lerp(albedo, half3(0.8, 0.95, 0.95), paint * 0.6);
+                    normal = normalize(half3(slope.x * 0.08, 1, slope.y * 0.08));
+                    shine = 0.6;
+                }
                 #endif
 
                 #if _KIND_PIECE
@@ -208,12 +282,31 @@ Shader "Strife/Miniature"
                 }
                 half hold = owner.a * lerp(0.05, 0.17, _Horizon.w) + owner.a * 0.3 * pow(saturate(1 - edge / 34), 2);
                 albedo = lerp(albedo, owner.rgb * (0.35 + 0.8 * dot(albedo, half3(0.3, 0.59, 0.11))), hold);
+                if (_Board.x > 0.5)
+                {
+                    // Held land is painted, with a solid rim just inside its border.
+                    bool lawn = i.data.w > 0.9, road = i.data.w < 0.4;
+                    half gray0 = dot(albedo, half3(0.3, 0.59, 0.11));
+                    half paint = owner.a * (lawn ? 0.1 : road ? 0.12 : 0.8);
+                    albedo = lerp(albedo, (owner.rgb * 0.42 + 0.58) * (gray0 * 0.5 + 0.55), paint);
+                    float rim = lerp(2.6, 15, _Horizon.w), soft = fwidth(edge) + 0.15;
+                    albedo = lerp(albedo, owner.rgb * 1.05, owner.a * (1 - smoothstep(groove + rim, groove + rim + soft, edge)) * 0.9);
+                }
                 albedo = lerp(albedo, half3(0.2, 0.13, 0.09), cut * 0.8);
                 #endif
 
                 #if !_KIND_PIECE
                 half gray = dot(albedo, half3(0.3, 0.59, 0.11));
-                albedo = lerp(lerp(half3(1, 0.98, 0.93) * gray, albedo, 0.4), albedo, max(border.g, 1 - _Horizon.w)); // out of play, from above
+                if (_Board.x > 0.5)
+                {
+                    // Beyond the zones in play, everything is bare wood.
+                    #if !_KIND_WATER
+                    half grain = Noise(float2(i.world.x * 0.0022, i.world.z * 0.035) + Noise(i.world.xz * 0.0012).r * 0.12).b;
+                    half3 wood = half3(0.72, 0.47, 0.27) * (0.5 + 0.75 * gray) * (0.86 + 0.28 * grain);
+                    albedo = lerp(wood, albedo, border.g);
+                    #endif
+                }
+                else albedo = lerp(lerp(half3(1, 0.98, 0.93) * gray, albedo, 0.4), albedo, max(border.g, 1 - _Horizon.w)); // out of play, from above
                 #endif
 
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.world));

@@ -31,11 +31,21 @@ namespace Strife.World
 
         public override ILayerModule ConstructModule(MapService service, IMapInformation map, UnityContext context)
         {
-            Props = Models.Props();
+            Props = Models.Props(Style.Board);
             Patch = Models.Patch();
             LampGlow = Models.Patch(12, new Vector3(0, .3f, 1));
             Settings.DataSettings.TilesetId = MapboxDefaultVector.GetParameters(VectorSourceType.MapboxStreetsV8).Id;
             return ModuleImplementation = new Module(this, map, service.GetVectorSource(Settings.DataSettings), context);
+        }
+
+        float risen;
+
+        void Update()
+        {
+            // The board is set up around the player when the map first appears.
+            if (!Style.Board || TileView.All.Count == 0) return;
+            risen = Mathf.Min(1, risen + Mathf.Min(Time.deltaTime, .05f) / 3.5f);
+            Style.Rise(Mathf.Lerp(800, 12000, Horizon.Overview) * risen * risen);
         }
 
         public override void OnDestroy() => ModuleImplementation?.OnDestroy();
@@ -65,10 +75,11 @@ namespace Strife.World
             IEnumerator Make(VectorData data, Action<MeshGenerationTaskResult> done)
             {
                 var id = data.TileId;
+                var board = Style.Board;
                 var work = Task.Run(() =>
                 {
                     var latitude = 180 / Math.PI * Math.Atan(Math.Sinh(Math.PI * (1 - 2 * (id.Y + .5) / (1 << id.Z))));
-                    var mesher = new TileMesher((float)(40075016.68557849 / (1 << id.Z)), (float)(1 / Math.Cos(latitude * Math.PI / 180)), latitude, id.X * 73856093 ^ id.Y * 19349663);
+                    var mesher = new TileMesher((float)(40075016.68557849 / (1 << id.Z)), (float)(1 / Math.Cos(latitude * Math.PI / 180)), latitude, id.X * 73856093 ^ id.Y * 19349663, board);
                     mesher.Build(new Mapbox.VectorTile.VectorTile(Compression.Decompress(data.Data)));
                     return mesher;
                 });

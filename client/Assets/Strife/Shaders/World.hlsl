@@ -5,6 +5,7 @@
 
 float4 _Horizon; // player x and z, curve, and 0 at street level to 1 for the overview
 float _Night;
+float4 _Board; // 1 for the look of a board game, and how far around the player pieces stand up
 half4 _AmbientTop, _AmbientSide, _Haze, _Zenith;
 TEXTURE2D(_WorldNoise); SAMPLER(sampler_WorldNoise);
 
