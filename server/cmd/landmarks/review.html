@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Review: {{.Area.Name}}</title>
+<link rel="stylesheet" href="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.css">
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.js"></script>
+<style>
+  body { margin: 0; display: flex; height: 100vh; font: 14px/1.4 system-ui; background: #14171c; color: #e8eaed }
+  #map { flex: 1 }
+  aside { width: 320px; overflow: auto; padding: 16px; box-sizing: border-box }
+  h1 { font-size: 20px; margin: 0 0 4px }
+  h2 { font-size: 13px; color: #f2b84b; margin: 18px 0 4px }
+  p { color: #9aa3af; margin: 0 }
+  button { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 4px 6px; border-radius: 4px; cursor: pointer }
+  button:hover, button:focus-visible { background: #262b33 }
+  small { color: #9aa3af }
+  .mapboxgl-popup-content { color: #14171c }
+</style>
+<aside><h1>{{.Area.Name}}</h1><p>Gold is a city, blue is a block. Tell Claude which to remove, rename or add.</p><div id="list"></div></aside>
+<div id="map"></div>
+<script>
+  const area = {{.Area}}, zones = {{.Zones}}
+  mapboxgl.accessToken = {{.Token}}
+  const map = new mapboxgl.Map({ container: 'map', style: 'mapbox://styles/mapbox/dark-v11', center: [area.lng, area.lat], zoom: 14 })
+  const list = document.getElementById('list')
+  let zone, n = 0
+  for (const s of area.sites) {
+    if (s.zone !== zone) {
+      zone = s.zone
+      list.append(Object.assign(document.createElement('h2'), { textContent: 'Zone ' + ++n }))
+    }
+    const popup = new mapboxgl.Popup().setText(`${s.name} (${s.kind})`)
+    const marker = new mapboxgl.Marker({ color: s.city ? '#f2b84b' : '#4b9cf2', scale: s.city ? 1.1 : .7 })
+      .setLngLat([s.lng, s.lat]).setPopup(popup).addTo(map)
+    const b = document.createElement('button')
+    b.append((s.city ? '★ ' : '') + s.name + ' ', Object.assign(document.createElement('small'), { textContent: s.kind }))
+    b.onclick = () => { map.flyTo({ center: [s.lng, s.lat], zoom: 17 }); if (!popup.isOpen()) marker.togglePopup() }
+    list.append(b)
+  }
+  map.on('load', () => {
+    map.addSource('zones', { type: 'geojson', data: { type: 'FeatureCollection', features: Object.values(zones).map(c => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [c] } })) } })
+    map.addLayer({ id: 'fill', type: 'fill', source: 'zones', paint: { 'fill-color': '#4b9cf2', 'fill-opacity': .07 } })
+    map.addLayer({ id: 'line', type: 'line', source: 'zones', paint: { 'line-color': '#4b9cf2', 'line-opacity': .6 } })
+  })
+</script>
+</html>

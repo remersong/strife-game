@@ -1,0 +1,428 @@
+{
+  "name": "Echo Park",
+  "timezone": "America/Los_Angeles",
+  "lat": 34.0765,
+  "lng": -118.258,
+  "meters": 1700,
+  "reviewed": false,
+  "source": "© OpenStreetMap contributors, ODbL 1.0",
+  "sites": [
+    {
+      "name": "Marathon Street",
+      "city": true,
+      "kind": "steps",
+      "lat": 34.077798,
+      "lng": -118.269016,
+      "zone": "8829a1d441fffff",
+      "osm": "way/60514015"
+    },
+    {
+      "name": "Biscuit and Bean",
+      "kind": "cafe",
+      "lat": 34.079766,
+      "lng": -118.269201,
+      "zone": "8829a1d441fffff",
+      "osm": "node/4098487070"
+    },
+    {
+      "name": "Yoga-urt",
+      "kind": "ice cream",
+      "lat": 34.077722,
+      "lng": -118.265618,
+      "zone": "8829a1d441fffff",
+      "osm": "node/10689736605"
+    },
+    {
+      "name": "April 90 Something",
+      "kind": "restaurant",
+      "lat": 34.080917,
+      "lng": -118.270179,
+      "zone": "8829a1d441fffff",
+      "osm": "node/11390840167"
+    },
+    {
+      "name": "Bar Avalon",
+      "kind": "restaurant",
+      "lat": 34.077381,
+      "lng": -118.264257,
+      "zone": "8829a1d441fffff",
+      "osm": "node/7391447886"
+    },
+    {
+      "name": "King Bowl - Best Chinese Food",
+      "kind": "restaurant",
+      "lat": 34.078021,
+      "lng": -118.266394,
+      "zone": "8829a1d441fffff",
+      "osm": "node/5465494845"
+    },
+    {
+      "name": "Laurel and Hardy Park",
+      "city": true,
+      "kind": "park",
+      "lat": 34.082714,
+      "lng": -118.274781,
+      "zone": "8829a1d443fffff",
+      "osm": "way/173104263"
+    },
+    {
+      "name": "Upright Citizens Brigade",
+      "kind": "theatre",
+      "lat": 34.082382,
+      "lng": -118.272358,
+      "zone": "8829a1d443fffff",
+      "osm": "node/11391069573"
+    },
+    {
+      "name": "Bodega Park",
+      "kind": "cafe",
+      "lat": 34.082641,
+      "lng": -118.273168,
+      "zone": "8829a1d443fffff",
+      "osm": "node/4166608942"
+    },
+    {
+      "name": "Flore Vegan",
+      "kind": "restaurant",
+      "lat": 34.083809,
+      "lng": -118.273916,
+      "zone": "8829a1d443fffff",
+      "osm": "node/7578949585"
+    },
+    {
+      "name": "Echoplex",
+      "city": true,
+      "kind": "music venue",
+      "lat": 34.077647,
+      "lng": -118.260564,
+      "zone": "8829a1d445fffff",
+      "osm": "node/11118142239"
+    },
+    {
+      "name": "Edendale Branch L A Public Library",
+      "kind": "library",
+      "lat": 34.077954,
+      "lng": -118.262243,
+      "zone": "8829a1d445fffff",
+      "osm": "node/2406451769"
+    },
+    {
+      "name": "Delta Street",
+      "kind": "steps",
+      "lat": 34.081824,
+      "lng": -118.255425,
+      "zone": "8829a1d445fffff",
+      "osm": "way/37187920"
+    },
+    {
+      "name": "Healthy Foods",
+      "kind": "artwork",
+      "lat": 34.076568,
+      "lng": -118.25874,
+      "zone": "8829a1d445fffff",
+      "osm": "way/1488542648"
+    },
+    {
+      "name": "Laveta Terrace",
+      "kind": "steps",
+      "lat": 34.07678,
+      "lng": -118.255341,
+      "zone": "8829a1d445fffff",
+      "osm": "way/37187909"
+    },
+    {
+      "name": "Lucretia Avenue",
+      "kind": "steps",
+      "lat": 34.08147,
+      "lng": -118.256245,
+      "zone": "8829a1d445fffff",
+      "osm": "way/13356926"
+    },
+    {
+      "name": "Echo Park Film Center",
+      "kind": "cinema",
+      "lat": 34.078264,
+      "lng": -118.262942,
+      "zone": "8829a1d445fffff",
+      "osm": "way/425648349"
+    },
+    {
+      "name": "Randyland",
+      "kind": "gallery",
+      "lat": 34.083574,
+      "lng": -118.255985,
+      "zone": "8829a1d445fffff",
+      "osm": "node/10292536215"
+    },
+    {
+      "name": "Angelus Avenue",
+      "city": true,
+      "kind": "steps",
+      "lat": 34.085311,
+      "lng": -118.26856,
+      "zone": "8829a1d447fffff",
+      "osm": "way/786453399"
+    },
+    {
+      "name": "Effie Street",
+      "kind": "steps",
+      "lat": 34.086324,
+      "lng": -118.261194,
+      "zone": "8829a1d447fffff",
+      "osm": "way/173102367"
+    },
+    {
+      "name": "Botanica Restaurant \u0026 Market",
+      "kind": "restaurant",
+      "lat": 34.088509,
+      "lng": -118.268937,
+      "zone": "8829a1d447fffff",
+      "osm": "node/10815160612"
+    },
+    {
+      "name": "Bootleg Theater",
+      "city": true,
+      "kind": "theatre",
+      "lat": 34.067324,
+      "lng": -118.272106,
+      "zone": "8829a1d449fffff",
+      "osm": "way/426219740"
+    },
+    {
+      "name": "Sunday Assembly Los Angeles",
+      "kind": "community centre",
+      "lat": 34.072558,
+      "lng": -118.274655,
+      "zone": "8829a1d449fffff",
+      "osm": "node/14361006931"
+    },
+    {
+      "name": "Lake Street Skate Park",
+      "kind": "pitch",
+      "lat": 34.069476,
+      "lng": -118.270912,
+      "zone": "8829a1d449fffff",
+      "osm": "way/575069061"
+    },
+    {
+      "name": "Doubting Thomas",
+      "kind": "restaurant",
+      "lat": 34.071779,
+      "lng": -118.27407,
+      "zone": "8829a1d449fffff",
+      "osm": "node/7472265589"
+    },
+    {
+      "name": "El Burrito Panzon",
+      "kind": "restaurant",
+      "lat": 34.06677,
+      "lng": -118.270819,
+      "zone": "8829a1d449fffff",
+      "osm": "node/8300219117"
+    },
+    {
+      "name": "Echo Park",
+      "city": true,
+      "kind": "park",
+      "lat": 34.073013,
+      "lng": -118.260015,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/161705352"
+    },
+    {
+      "name": "Echo Park",
+      "kind": "park",
+      "lat": 34.068652,
+      "lng": -118.260208,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/173105002"
+    },
+    {
+      "name": "Echo Park Recreation Center",
+      "kind": "park",
+      "lat": 34.069992,
+      "lng": -118.260451,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/173105004"
+    },
+    {
+      "name": "José Martí",
+      "kind": "memorial",
+      "lat": 34.075751,
+      "lng": -118.261194,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/1188384288"
+    },
+    {
+      "name": "Clinton Street Stairs",
+      "kind": "steps",
+      "lat": 34.071949,
+      "lng": -118.261971,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/1020998839"
+    },
+    {
+      "name": "Crosby Place",
+      "kind": "steps",
+      "lat": 34.073641,
+      "lng": -118.258218,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/229714482"
+    },
+    {
+      "name": "Glendale - Bellevue",
+      "kind": "steps",
+      "lat": 34.070868,
+      "lng": -118.261925,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/170531466"
+    },
+    {
+      "name": "Kent",
+      "kind": "steps",
+      "lat": 34.073332,
+      "lng": -118.262135,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/170531465"
+    },
+    {
+      "name": "Lady of the Lake",
+      "kind": "artwork",
+      "lat": 34.074348,
+      "lng": -118.260828,
+      "zone": "8829a1d44dfffff",
+      "osm": "node/11035046529"
+    },
+    {
+      "name": "The Loved One",
+      "kind": "community centre",
+      "lat": 34.06824,
+      "lng": -118.261824,
+      "zone": "8829a1d44dfffff",
+      "osm": "node/14167904333"
+    },
+    {
+      "name": "Echo Park Skate Park",
+      "kind": "pitch",
+      "lat": 34.069757,
+      "lng": -118.25969,
+      "zone": "8829a1d44dfffff",
+      "osm": "way/1020241453"
+    },
+    {
+      "name": "Rockwood Park",
+      "city": true,
+      "kind": "park",
+      "lat": 34.064087,
+      "lng": -118.262095,
+      "zone": "8829a1d627fffff",
+      "osm": "way/173105003"
+    },
+    {
+      "name": "Unidad Park",
+      "kind": "park",
+      "lat": 34.063767,
+      "lng": -118.264702,
+      "zone": "8829a1d627fffff",
+      "osm": "way/244066785"
+    },
+    {
+      "name": "Court Street",
+      "kind": "steps",
+      "lat": 34.065597,
+      "lng": -118.260731,
+      "zone": "8829a1d627fffff",
+      "osm": "way/170531464"
+    },
+    {
+      "name": "HiFi Kitchen",
+      "kind": "restaurant",
+      "lat": 34.064423,
+      "lng": -118.265038,
+      "zone": "8829a1d627fffff",
+      "osm": "node/8300219119"
+    },
+    {
+      "name": "Victory Memorial Grove",
+      "city": true,
+      "kind": "park",
+      "lat": 34.073536,
+      "lng": -118.24973,
+      "zone": "8829a1d713fffff",
+      "osm": "way/145652680"
+    },
+    {
+      "name": "Saint Andrew’s Parish Hall",
+      "kind": "community centre",
+      "lat": 34.077717,
+      "lng": -118.250957,
+      "zone": "8829a1d713fffff",
+      "osm": "way/425652821"
+    },
+    {
+      "name": "Subliminal Projects",
+      "kind": "gallery",
+      "lat": 34.072359,
+      "lng": -118.250554,
+      "zone": "8829a1d713fffff",
+      "osm": "node/13979313546"
+    },
+    {
+      "name": "Quarter Sheets Pizza",
+      "kind": "restaurant",
+      "lat": 34.075783,
+      "lng": -118.254266,
+      "zone": "8829a1d713fffff",
+      "osm": "node/9862848303"
+    },
+    {
+      "name": "Stereoscope Coffee",
+      "kind": "cafe",
+      "lat": 34.075976,
+      "lng": -118.255245,
+      "zone": "8829a1d713fffff",
+      "osm": "node/11378679117"
+    },
+    {
+      "name": "Guisados",
+      "kind": "restaurant",
+      "lat": 34.070222,
+      "lng": -118.250339,
+      "zone": "8829a1d713fffff",
+      "osm": "node/1944730492"
+    },
+    {
+      "name": "Marion Park",
+      "city": true,
+      "kind": "park",
+      "lat": 34.067847,
+      "lng": -118.251865,
+      "zone": "8829a1d71bfffff",
+      "osm": "way/60515918"
+    },
+    {
+      "name": "Bob Baker Marionette Theater",
+      "kind": "theatre",
+      "lat": 34.06183,
+      "lng": -118.259148,
+      "zone": "8829a1d71bfffff",
+      "osm": "node/368171417"
+    },
+    {
+      "name": "Echo Park Deep Pool",
+      "kind": "sports centre",
+      "lat": 34.064799,
+      "lng": -118.259423,
+      "zone": "8829a1d71bfffff",
+      "osm": "way/426247802"
+    },
+    {
+      "name": "The Park's Finest BBQ",
+      "kind": "restaurant",
+      "lat": 34.066659,
+      "lng": -118.254448,
+      "zone": "8829a1d71bfffff",
+      "osm": "node/2247874052"
+    }
+  ]
+}

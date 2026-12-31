@@ -1,0 +1,393 @@
+// Command landmarks drafts a game area from OpenStreetMap: it finds public
+// landmarks, drops unsuitable ones, moves each to the nearest walkable path,
+// and groups them into zones. A person must review the draft before it opens.
+package main
+
+import (
+	"bufio"
+	"cmp"
+	_ "embed"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	h3 "github.com/uber/h3-go/v4"
+
+	"strife/server/internal/game"
+	"strife/server/internal/rules"
+)
+
+const (
+	spacing     = 70.  // meters between landmarks
+	schoolSpace = 50.  // meters kept clear around schools and childcare
+	maxSnap     = 150. // further than this from a path is not reachable
+	maxBlocks   = 10
+	minSites    = 3 // smaller zones are left out
+	fillTo      = 6 // shops and cafes are used only up to this many
+	notable     = 4 // scores below this count as filler
+)
+
+type element struct {
+	Type   string            `json:"type"`
+	ID     int64             `json:"id"`
+	Lat    float64           `json:"lat"`
+	Lon    float64           `json:"lon"`
+	Center *point            `json:"center"`
+	Bounds *bounds           `json:"bounds"`
+	Geom   []point           `json:"geometry"`
+	Tags   map[string]string `json:"tags"`
+}
+
+type point struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+type bounds struct{ Minlat, Minlon, Maxlat, Maxlon float64 }
+
+func (e element) loc() rules.LatLng {
+	if e.Center != nil {
+		return rules.LatLng{Lat: e.Center.Lat, Lng: e.Center.Lon}
+	}
+	if e.Bounds != nil {
+		return rules.LatLng{Lat: (e.Bounds.Minlat + e.Bounds.Maxlat) / 2, Lng: (e.Bounds.Minlon + e.Bounds.Maxlon) / 2}
+	}
+	return rules.LatLng{Lat: e.Lat, Lng: e.Lon}
+}
+
+// span is the diagonal size of the element in meters.
+func (e element) span() float64 {
+	if b := e.Bounds; b != nil {
+		return rules.Distance(rules.LatLng{Lat: b.Minlat, Lng: b.Minlon}, rules.LatLng{Lat: b.Maxlat, Lng: b.Maxlon})
+	}
+	return 0
+}
+
+// distance from p to the element's bounding box, or to its point.
+func (e element) distance(p rules.LatLng) float64 {
+	if b := e.Bounds; b != nil {
+		return rules.Distance(p, rules.LatLng{
+			Lat: min(max(p.Lat, b.Minlat), b.Maxlat), Lng: min(max(p.Lng, b.Minlon), b.Maxlon)})
+	}
+	return rules.Distance(p, e.loc())
+}
+
+// Area is the reviewed file format. Coordinates are where players stand.
+type Area struct {
+	Name     string  `json:"name"`
+	Timezone string  `json:"timezone"`
+	Lat      float64 `json:"lat"`
+	Lng      float64 `json:"lng"`
+	Meters   float64 `json:"meters"`
+	Reviewed bool    `json:"reviewed"`
+	Source   string  `json:"source"`
+	Sites    []Site  `json:"sites"`
+}
+
+type Site struct {
+	Name  string  `json:"name"`
+	City  bool    `json:"city,omitempty"`
+	Kind  string  `json:"kind"`
+	Lat   float64 `json:"lat"`
+	Lng   float64 `json:"lng"`
+	Zone  string  `json:"zone"`
+	OSM   string  `json:"osm"`
+	score float64
+}
+
+// scores ranks landmark types. Types not listed are never used. Playgrounds,
+// bars, places of worship and homes are left out on purpose.
+var scores = map[string]float64{
+	"leisure=park": 8, "leisure=garden": 6, "leisure=dog_park": 5, "leisure=pitch": 4,
+	"leisure=sports_centre": 4, "leisure=fitness_station": 4,
+	"tourism=attraction": 9, "tourism=viewpoint": 8, "tourism=museum": 8, "tourism=artwork": 7, "tourism=gallery": 5,
+	"historic=monument": 9, "historic=memorial": 8, "historic=gateway": 7,
+	"amenity=library": 8, "amenity=theatre": 6, "amenity=cinema": 6, "amenity=arts_centre": 6,
+	"amenity=music_venue": 6, "amenity=marketplace": 6, "amenity=community_centre": 5, "amenity=fountain": 4,
+	"highway=steps": 7,
+	"shop=books":    3, "shop=music": 3, "amenity=post_office": 2, "amenity=ice_cream": 2, "amenity=cafe": 2, "amenity=restaurant": 1,
+}
+
+var unsuitable = regexp.MustCompile(`(?i)\b(house|residence|apartments?|interchange|freeway|route \d+|school|preschool|daycare|cemetery|hospital|clinic|shelter|recovery)\b`)
+
+func rate(e element) (kind string, score float64) {
+	t := e.Tags
+	if t["name"] == "" || unsuitable.MatchString(t["name"]) || t["access"] == "private" || t["access"] == "no" ||
+		(t["highway"] != "" && t["highway"] != "steps") || t["building"] == "house" || t["historic"] == "house" || t["historic"] == "building" {
+		return "", 0
+	}
+	for _, k := range []string{"leisure", "tourism", "historic", "amenity", "highway", "shop"} {
+		if s := scores[k+"="+t[k]]; s > score {
+			kind, score = strings.ReplaceAll(t[k], "_", " "), s
+		}
+	}
+	if score == 0 {
+		return "", 0
+	}
+	if t["wikidata"] != "" || t["wikipedia"] != "" {
+		score += 3
+	}
+	if t["leisure"] == "park" {
+		score += min(3, e.span()/200)
+	}
+	return kind, score
+}
+
+func fetch(center rules.LatLng, meters float64) (places, schools, paths []element, err error) {
+	around := fmt.Sprintf("(around:%.0f,%f,%f)", meters, center.Lat, center.Lng)
+	byKey := map[string][]string{}
+	for k := range scores {
+		key, value, _ := strings.Cut(k, "=")
+		byKey[key] = append(byKey[key], value)
+	}
+	q := "[out:json][timeout:60];("
+	for key, values := range byKey {
+		q += fmt.Sprintf(`nwr[%s~"^(%s)$"][name]%s;`, key, strings.Join(values, "|"), around)
+	}
+	q += `)->.a;nwr[amenity~"^(school|kindergarten|childcare)$"]` + around + `->.b;
+		way[highway~"^(footway|path|pedestrian|steps|living_street|residential|tertiary|secondary|primary|unclassified)$"][access!~"^(private|no)$"][foot!="no"]` + around + `->.c;
+		.a out tags center bb;.b out ids bb;.c out ids geom;`
+	req, err := http.NewRequest("POST", "https://overpass-api.de/api/interpreter", strings.NewReader(url.Values{"data": {q}}.Encode()))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "landmark-import/0.1")
+	res, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 500))
+		return nil, nil, nil, fmt.Errorf("overpass: %s: %s", res.Status, msg)
+	}
+	var out struct {
+		Elements []element
+		Remark   string
+	}
+	if err = json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return
+	}
+	if out.Remark != "" { // partial results after a server-side error
+		return nil, nil, nil, fmt.Errorf("overpass: %s", out.Remark)
+	}
+	for _, e := range out.Elements {
+		switch {
+		case e.Geom != nil:
+			paths = append(paths, e)
+		case e.Tags != nil:
+			places = append(places, e)
+		default:
+			schools = append(schools, e)
+		}
+	}
+	return
+}
+
+// snap returns the nearest point on any walkable path.
+func snap(p rules.LatLng, paths []element) (rules.LatLng, float64) {
+	best, far := p, math.Inf(1)
+	kx := math.Cos(p.Lat * math.Pi / 180)
+	for _, w := range paths {
+		for i := 1; i < len(w.Geom); i++ {
+			a, b := w.Geom[i-1], w.Geom[i]
+			dx, dy := (b.Lon-a.Lon)*kx, b.Lat-a.Lat
+			t := 0.
+			if l := dx*dx + dy*dy; l > 0 {
+				t = min(1, max(0, ((p.Lng-a.Lon)*kx*dx+(p.Lat-a.Lat)*dy)/l))
+			}
+			q := rules.LatLng{Lat: a.Lat + t*(b.Lat-a.Lat), Lng: a.Lon + t*(b.Lon-a.Lon)}
+			if d := rules.Distance(p, q); d < far {
+				best, far = q, d
+			}
+		}
+	}
+	return best, far
+}
+
+// draft picks landmarks for each zone and reports why others were dropped.
+func draft(center rules.LatLng, meters float64, places, schools, paths []element) ([]Site, map[string]int, error) {
+	dropped := map[string]int{}
+	var found []Site
+	for _, e := range places {
+		kind, score := rate(e)
+		if score == 0 {
+			dropped["unsuitable"]++
+			continue
+		}
+		loc, moved := snap(e.loc(), paths)
+		if moved > maxSnap {
+			dropped["no public path nearby"]++
+			continue
+		}
+		if rules.Distance(loc, center) > meters {
+			dropped["outside the area"]++
+			continue
+		}
+		if slices.ContainsFunc(schools, func(s element) bool { return s.distance(loc) < schoolSpace }) {
+			dropped["too close to a school"]++
+			continue
+		}
+		cell, err := h3.LatLngToCell(h3.NewLatLng(loc.Lat, loc.Lng), game.ZoneResolution)
+		if err != nil {
+			return nil, nil, err
+		}
+		found = append(found, Site{Name: e.Tags["name"], Kind: kind, Lat: math.Round(loc.Lat*1e6) / 1e6, Lng: math.Round(loc.Lng*1e6) / 1e6,
+			Zone: cell.String(), OSM: fmt.Sprintf("%s/%d", e.Type, e.ID), score: score})
+	}
+	slices.SortFunc(found, func(a, b Site) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.Name, b.Name), cmp.Compare(a.OSM, b.OSM))
+	})
+	var picked []Site
+	count := map[string]int{}
+	for _, s := range found {
+		at := rules.LatLng{Lat: s.Lat, Lng: s.Lng}
+		if slices.ContainsFunc(picked, func(p Site) bool {
+			d := rules.Distance(at, rules.LatLng{Lat: p.Lat, Lng: p.Lng})
+			return d < spacing || (d < 400 && strings.EqualFold(p.Name, s.Name))
+		}) {
+			dropped["too close to a better one"]++
+			continue
+		}
+		if n := count[s.Zone]; n > maxBlocks || (s.score < notable && n >= fillTo) {
+			dropped["zone is full"]++
+			continue
+		}
+		s.City = count[s.Zone] == 0 // the best landmark becomes the city
+		count[s.Zone]++
+		picked = append(picked, s)
+	}
+	picked = slices.DeleteFunc(picked, func(s Site) bool {
+		if count[s.Zone] < minSites {
+			dropped["zone too sparse"]++
+			return true
+		}
+		return false
+	})
+	slices.SortStableFunc(picked, func(a, b Site) int { return cmp.Compare(a.Zone, b.Zone) })
+	return picked, dropped, nil
+}
+
+//go:embed review.html
+var reviewPage string
+
+// review writes a local map page. It contains the public Mapbox token, so it
+// goes in an ignored folder.
+func review(path string, a Area, token string) error {
+	zones := map[string][][2]float64{}
+	for _, s := range a.Sites {
+		if zones[s.Zone] != nil {
+			continue
+		}
+		b, err := h3.CellFromString(s.Zone).Boundary()
+		if err != nil {
+			return err
+		}
+		for _, p := range append(b, b[0]) {
+			zones[s.Zone] = append(zones[s.Zone], [2]float64{p.Lng, p.Lat})
+		}
+	}
+	page, err := template.New("review").Parse(reviewPage)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return page.Execute(f, map[string]any{"Area": a, "Zones": zones, "Token": token})
+}
+
+func publicToken(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	for in := bufio.NewScanner(f); in.Scan(); {
+		if v, ok := strings.CutPrefix(in.Text(), "MAPBOX_PUBLIC_TOKEN="); ok && strings.HasPrefix(v, "pk.") {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("MAPBOX_PUBLIC_TOKEN is not set in %s", path)
+}
+
+func main() {
+	name := flag.String("name", "", "area name")
+	tz := flag.String("tz", "", "time zone, such as America/Los_Angeles")
+	lat := flag.Float64("lat", 0, "center latitude")
+	lng := flag.Float64("lng", 0, "center longitude")
+	meters := flag.Float64("meters", 1500, "radius")
+	out := flag.String("out", "", "area file to write; an existing file is never replaced")
+	page := flag.String("review", "", "review map to write")
+	env := flag.String("env", "../.env", "file holding MAPBOX_PUBLIC_TOKEN")
+	flag.Parse()
+	if *name == "" || *tz == "" || *out == "" || (*lat == 0 && *lng == 0) {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(*name, *tz, rules.LatLng{Lat: *lat, Lng: *lng}, *meters, *out, *page, *env); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(name, tz string, center rules.LatLng, meters float64, out, page, env string) error {
+	places, schools, paths, err := fetch(center, meters)
+	if err != nil {
+		return err
+	}
+	sites, dropped, err := draft(center, meters, places, schools, paths)
+	if err != nil {
+		return err
+	}
+	a := Area{Name: name, Timezone: tz, Lat: center.Lat, Lng: center.Lng, Meters: meters,
+		Source: "© OpenStreetMap contributors, ODbL 1.0", Sites: sites}
+	data, err := json.MarshalIndent(a, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644) // keep reviewed edits
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	zone := ""
+	for _, s := range sites {
+		if s.Zone != zone {
+			zone = s.Zone
+			fmt.Println()
+		}
+		mark := "   "
+		if s.City {
+			mark = " * "
+		}
+		fmt.Printf("%s%-45s %s\n", mark, s.Name, s.Kind)
+	}
+	fmt.Printf("\n%d landmarks from %d candidates. Dropped: %v\n", len(sites), len(places), dropped)
+	if page == "" {
+		return nil
+	}
+	token, err := publicToken(env)
+	if err != nil {
+		return err
+	}
+	return review(page, a, token)
+}
