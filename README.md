@@ -9,9 +9,22 @@ fight over blocks and cities in week-long rounds. See [docs/DESIGN.md](docs/DESI
 - `server/internal/api`: HTTP and WebSocket interface.
 - `server/internal/sim`: simulated players, used to tune the numbers.
 - `server/cmd`: `strifed` (server), `devseed` (test area), `sim` (compare rules),
-  `zones` (zone borders from streets), `landmarks` (pick and check landmarks).
+  `zones` (zone borders from streets), `landmarks` (pick and check landmarks),
+  `blocks` (cuts a zone into blocks for the practice battle).
 - `client`: the Unity app. `Assets/Strife/Editor/ProjectSetup.cs` builds its
   scene from code, and `Preview.Play` plays a short game to test it.
+- `matches`: the match server, in C# because it runs those same rules. See its README.
+- `client/Assets/Strife/Practice`: the rules of a battle between two teams of up to
+  four, which lasts half a day. About two in five tiles make a resource, which
+  build houses, walls, mortars, mills and rail. Attacking, moving troops and
+  building are all done by hand, on the tile you stand on. Every tap of an
+  attack beats some defenders for good, and troops are what limits it: a tile
+  costs about what a home raises in twenty minutes. The phone plays it against computers;
+  the match server plays it between friends, who really walk. `client/install.sh`
+  puts the built app on every iPhone plugged into the Mac.
+  `client/rounds.sh` checks the rules and plays
+  hundreds of battles to compare ways of playing; `client/pieces` draws the
+  interface's pieces and signs.
 
 Needs Go and Docker. To play on a phone, run `./play.sh`, which sets up Echo
 Park with two practice teams; the phone must be on the same Wi-Fi.

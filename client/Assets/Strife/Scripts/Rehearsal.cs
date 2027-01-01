@@ -13,15 +13,17 @@ namespace Strife
     public class Rehearsal : MonoBehaviour
     {
         public const string Key = "strife-rehearsal";
+        static bool Practicing, Online;
         int shot;
         float limit;
 
         void Update()
         {
             var game = FindFirstObjectByType<Game>();
-            if ((int)limit != (int)(limit + Time.unscaledDeltaTime) && game.Selected != null)
+            if (game != null && (int)limit != (int)(limit + Time.unscaledDeltaTime) && game.Selected != null)
                 Debug.Log($"REHEARSAL {limit:0}s {1 / Time.smoothDeltaTime:0} fps, {game.Distance(game.Selected.lat, game.Selected.lng):0} m from {game.Selected.name}, player at {game.Player.position}");
-            if ((limit += Time.unscaledDeltaTime) < 110) return;
+            if (Time.unscaledDeltaTime > 1) Debug.Log($"REHEARSAL slow frame: {Time.unscaledDeltaTime:0.0} s, {limit:0} s in");
+            if ((limit += Mathf.Min(1, Time.unscaledDeltaTime)) < 150) return;
             Debug.Log("REHEARSAL failed: took too long");
             EditorApplication.Exit(1);
         }
@@ -32,6 +34,11 @@ namespace Strife
             if (!SessionState.GetBool(Key, false)) return;
             SessionState.SetBool(Key, false);
             Server.SignOut();
+            var which = Environment.GetEnvironmentVariable("STRIFE_REHEARSE");
+            (Practicing, Online) = (which == "practice", which == "online");
+            PlayerPrefs.DeleteKey("battle.mode");
+            Matches.Leave();
+            if (!Practicing && !Online) PracticeRound.StartWithout();
             new GameObject("Rehearsal").AddComponent<Rehearsal>();
         }
 
@@ -40,13 +47,344 @@ namespace Strife
             var ok = false;
             try
             {
-                await Play();
+                DontDestroyOnLoad(gameObject);
+                if (Practicing) await Battle();
+                else if (Online) await Match();
+                else await Play();
                 ok = true;
             }
             catch (Exception e) { Debug.LogException(e); }
             Debug.Log(ok ? "REHEARSAL finished" : "REHEARSAL failed");
             EditorApplication.Exit(ok ? 0 : 1);
         }
+
+        /// A practice battle: a few real moves by joystick, then the rest played fast.
+        const float Quick = 48; // plays half a day in fifteen minutes
+
+        async Awaitable Battle()
+        {
+            System.IO.File.Delete(System.IO.Path.Combine(Application.persistentDataPath, "practice.json"));
+            await Until(() => Button("Play against computers") != null, "the first card");
+            Press("Play against computers");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            var round = FindFirstObjectByType<PracticeRound>();
+            var game = FindFirstObjectByType<Game>();
+            var orbit = FindFirstObjectByType<OrbitCamera>();
+            FindFirstObjectByType<World.Sky>().Hour = 15;
+            var canvas = round.Canvas.GetComponent<Canvas>();
+            var cam = Camera.main;
+            cam.targetTexture = new RenderTexture(1170, 2532, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            (canvas.renderMode, canvas.worldCamera, canvas.planeDistance) = (RenderMode.ScreenSpaceCamera, cam, 9);
+            await Until(() => Button("Start") != null, "the rules");
+            await Awaitable.WaitForSecondsAsync(6);
+            await Picture("rules");
+            Press("Start");
+            (round.Speed, round.Alone, game.Stride) = (Quick, true, 28);
+            var b = round.Battle;
+            var home = b.Commanders[0].At;
+            Check(b.Blocks[home].Owner == 0 && b.Commanders[0].Army > 30, "the army did not start at home");
+            // Walk to a free block next door.
+            var next = b.Blocks[home].Next.Select(i => b.Blocks[i]).First(x => x.Owner < 0 && x.Name == null);
+            Check(next.Makes < 0 || b.Blocks.Count(x => x.Makes >= 0) <= 30, "too much land makes something");
+            async Awaitable Walk(Practice.Battle.Block to)
+            {
+                await Until(() =>
+                {
+                    var way = Vector3.ProjectOnPlane(round.MiddleOf(to.Id) - game.Player.position, Vector3.up);
+                    if (way.magnitude > 8) game.Steer(way.normalized);
+                    return way.magnitude <= 8 || b.Commanders[0].At == to.Id && way.magnitude < 40;
+                }, "walking to block " + to.Id);
+            }
+            await Walk(next);
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            Check(next.Owner < 0, "a tile was taken without asking");
+            await Picture("arrived");
+            Card("Buttons/Main");
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            Check(next.Owner < 0 && next.Troops == b.R.Neutral - b.R.Hit, "one tap should beat a few of them, for good");
+            for (var i = 0; i < 9; i++) Card("Buttons/Main");
+            await Awaitable.WaitForSecondsAsync(.2f);
+            await Picture("taking");
+            for (var i = 0; i < 20; i++) Card("Buttons/Main");
+            Check(next.Owner == 0, "the block was not taken");
+            Check(GameObject.Find("Build sheet") == null, "the last taps of the attack opened the things to build");
+            await Awaitable.WaitForSecondsAsync(1.2f);
+            b.Commanders[0].Army = Mathf.Floor(b.Commanders[0].Army);
+            (next.Troops, b.Stock[0][0]) = (20, 45);
+            await Awaitable.WaitForSecondsAsync(1);
+            await Picture("first block");
+            // Building, by touching the tray as a player would.
+            var me = b.Commanders[0];
+            var had = me.Army;
+            Card("Buttons/Troops");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("grab");
+            GameObject.Find("Amounts/Split").GetComponent<UnityEngine.UI.Slider>().value = had + 7;
+            Press("Grab 7");
+            Check(Mathf.Abs(me.Army - had - 7) < .1f, $"7 were grabbed, but {had} became {me.Army}");
+            Card("Buttons/Troops");
+            GameObject.Find("Amounts/Split").GetComponent<UnityEngine.UI.Slider>().value = Mathf.FloorToInt(me.Army) / 2;
+            var (with, leaves) = (Mathf.FloorToInt(me.Army), Mathf.FloorToInt(me.Army) - Mathf.FloorToInt(me.Army) / 2);
+            Press($"Leave {leaves}");
+            Check(Mathf.FloorToInt(me.Army) == with - leaves, $"{leaves} of {with} were to be left, but {me.Army} remain");
+            me.Army = 35;
+            for (var k = 0; k < 4; k++) b.Stock[0][k] = 400;
+            round.Choose(next.Id);
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("about a tile");
+            round.Touch(next.Id);
+            Card("Buttons/Main");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("build");
+            void Make(string kind)
+            {
+                if (GameObject.Find("Build sheet") == null) Card("Buttons/Main");
+                Card("Build sheet/" + kind);
+                GameObject.Find("Build sheet/Do").GetComponent<Button>().onClick.Invoke();
+            }
+            Make("House");
+            Check(next.Built.Contains(Strife.Practice.Battle.Kind.House), "the house was not built");
+            Make("Walls");
+            Check(next.Walls > 0, "the walls were not built");
+            Card("Buttons/Main");
+            Card("Build sheet/Mortar");
+            await Awaitable.WaitForSecondsAsync(.3f);
+            await Picture("full tile");
+            Check(!GameObject.Find("Build sheet/Do").GetComponent<Button>().interactable, "a third building is offered on a full tile");
+            Make("Rail");
+            await Awaitable.WaitForSecondsAsync(2);
+            round.Touch(home);
+            await Awaitable.WaitForSecondsAsync(.4f);
+            await Picture("rail");
+            Press("Lay rail");
+            Check(next.Rails.Contains(home), "the rail was not laid");
+            orbit.Distance = 150;
+            // Fetching from the other end, and sending some back.
+            (b.Blocks[home].Troops, next.Troops) = (80, 20);
+            await Awaitable.WaitForSecondsAsync(.5f);
+            Card("Buttons/Troops");
+            Card("Troop sheet/Stop 1");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("by rail");
+            var slide = GameObject.Find("Amounts/Split").GetComponent<UnityEngine.UI.Slider>();
+            slide.value = 75;
+            Press("Grab 40");
+            Check(Mathf.FloorToInt(me.Army) == 75 && b.Blocks[home].Troops < 70, $"40 were to come by rail, but the army is {me.Army}");
+            Card("Buttons/Troops");
+            Card("Troop sheet/Stop 1");
+            slide.value = 35;
+            Press("Send 40");
+            Check(Mathf.FloorToInt(me.Army) == 35 && b.Blocks[home].Troops > 79, "nothing was sent back");
+            await Zooming(orbit, game);
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            await Picture("built");
+            // Water and the edge of the zone stop the player.
+            for (var i = 0; i < 400; i++)
+            {
+                game.Steer(Vector3.right * 3);
+                if (i % 40 == 0) await Awaitable.NextFrameAsync();
+            }
+            Check(!game.Blocked(game.Player.position), "the player walked off the board");
+            // The rest, played by a rival mind at speed.
+            var before = game.Player.position;
+            round.Alone = false;
+            round.Autopilot = new Practice.Rival(b, 0, new(), new System.Random(1));
+            round.Speed = 12 * Quick;
+            await Until(() => b.Time > 200, "the first minutes");
+            round.Speed = Quick;
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            await Picture("later");
+            canvas.enabled = false;
+            await Picture("bare street");
+            canvas.enabled = true;
+            Card("Buttons/Map");
+            await Awaitable.WaitForSecondsAsync(3);
+            await Picture("board");
+            canvas.enabled = false;
+            await Picture("bare board");
+            canvas.enabled = true;
+            Card("Buttons/Map");
+            round.Speed = 12 * Quick;
+            // Rivals rarely meet by chance, so one is brought over.
+            await Until(() => b.Time > 300 && b.Blocks[me.At].Home < 0, "a place to meet a rival");
+            var foe = b.Commanders.First(c => c.Team != 0);
+            (foe.At, foe.X, foe.Y, foe.Army, me.Army) = (me.At, me.X, me.Y, 40, 60);
+            round.Speed = .3f * Quick;
+            await Awaitable.WaitForSecondsAsync(1.2f);
+            await Picture("rival");
+            round.Speed = 12 * Quick;
+            await Until(() => b.Time > 420 && b.Blocks.Any(x => x.Owner == 0 && x.Linked && x.Home < 0 && !x.City && x.Next.Any(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0)), "the middle of the battle");
+            // A mortar next to a rival's walls, set up by hand.
+            var gun = b.Blocks.First(x => x.Owner == 0 && x.Linked && x.Home < 0 && !x.City && x.Next.Any(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0));
+            var goal = b.Blocks[gun.Next.First(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0)];
+            (round.Speed, round.Autopilot, orbit.Distance) = (.4f * Quick, null, 420);
+            for (var k = 0; k < 4; k++) (b.Stock[0][k], b.Stock[goal.Owner][k]) = (900, 900);
+            gun.Built.Clear();
+            goal.Built.Clear();
+            goal.FoughtAt = gun.FoughtAt = -99;
+            (goal.Walls, gun.Walls, goal.Linked) = (0, 0, true);
+            Check(b.Build(goal.Owner, goal, Strife.Practice.Battle.Kind.Walls) && b.Build(0, gun, Strife.Practice.Battle.Kind.Mortar) && b.Build(0, gun, Strife.Practice.Battle.Kind.House), "the mortar could not be set up");
+            var way = round.MiddleOf(goal.Id) - round.MiddleOf(gun.Id);
+            orbit.Heading = Mathf.Atan2(way.x, way.z) * Mathf.Rad2Deg;
+            game.Player.position = round.MiddleOf(gun.Id) - way.normalized * 40;
+            await Awaitable.WaitForSecondsAsync(3.2f);
+            Check(gun.Aim >= 0, $"the mortar does not fire: owner {gun.Owner}, linked {gun.Linked}, walls {goal.Walls}");
+            await Picture("mortar");
+            round.Choose(goal.Id);
+            await Awaitable.WaitForSecondsAsync(.4f);
+            await Picture("rival block");
+            round.PlayItself();
+            round.Speed = 30 * Quick;
+            await Until(() => b.Over, "the end");
+            await Until(() => Button("Play again") != null, "the result");
+            await Picture("result");
+            Press("Leave");
+            await Until(() => Button("Play against computers") != null, "the first card again");
+        }
+
+        /// A match on the match server: making it, starting it, and a few moves that
+        /// the server has to confirm.
+        async Awaitable Match()
+        {
+            await Until(() => Button("Play with friends") != null, "the first card");
+            var round = FindFirstObjectByType<PracticeRound>();
+            var game = FindFirstObjectByType<Game>();
+            FindFirstObjectByType<World.Sky>().Hour = 15;
+            var canvas = round.Canvas.GetComponent<Canvas>();
+            var cam = Camera.main;
+            cam.targetTexture = new RenderTexture(1170, 2532, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            (canvas.renderMode, canvas.worldCamera, canvas.planeDistance) = (RenderMode.ScreenSpaceCamera, cam, 9);
+            await Awaitable.WaitForSecondsAsync(5);
+            await Picture("menu");
+            Press("Play with friends");
+            await Until(() => Button("Create a match") != null, "the door");
+            GameObject.Find("Card/Name").GetComponent<UnityEngine.UI.InputField>().text = "Ada";
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("door");
+            Press("Create a match");
+            await Until(() => Button("Each team needs") != null, "the match");
+            // A friend joins from another phone, and they swap sides.
+            var code = FindObjectsByType<UnityEngine.UI.Text>(FindObjectsSortMode.None).First(t => t.isActiveAndEnabled && System.Text.RegularExpressions.Regex.IsMatch(t.text, "^[A-Z]{5}$")).text;
+            using (var ask = new UnityEngine.Networking.UnityWebRequest($"{Environment.GetEnvironmentVariable("STRIFE_MATCHES")}/matches/{code}/join", "POST"))
+            {
+                ask.uploadHandler = new UnityEngine.Networking.UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes("{\"name\":\"Bartholomew\"}"));
+                ask.SetRequestHeader("Content-Type", "application/json");
+                ask.SetRequestHeader("X-Strife-Key", Environment.GetEnvironmentVariable("STRIFE_KEY"));
+                await ask.SendWebRequest();
+                Check(ask.responseCode == 200, "the friend could not join");
+            }
+            await Until(() => Button("Pick the starting") != null, "the friend to show up");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("waiting");
+            Card("Card/Team/Seat Ada");
+            await Until(() => Button("Each team needs") != null, "switching teams");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            foreach (var seat in FindObjectsByType<UnityEngine.UI.Button>(FindObjectsSortMode.None).Where(x => x.name == "Seat Bartholomew")) seat.onClick.Invoke();
+            await Until(() => Button("Pick the starting") != null, "the friend to switch");
+            Press("Pick the starting");
+            await Awaitable.WaitForSecondsAsync(4);
+            await Picture("picking");
+            Check(!Button("Start the match").interactable, "it can start without homes");
+            round.Pick(round.Battle.CityId);
+            Check(round.Battle.Blocks[round.Battle.CityId].Owner < 0, "someone starts on the lake");
+            round.Pick(20);
+            round.Pick(55);
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            await Picture("picked");
+            // Nowhere near, at first.
+            PracticeRound.Pretend = () => (34.2, -118.5);
+            Press("Start the match");
+            await Until(() => Button("See the map") != null, "the battle");
+            round = FindFirstObjectByType<PracticeRound>();
+            game = FindFirstObjectByType<Game>();
+            FindFirstObjectByType<World.Sky>().Hour = 15;
+            canvas = round.Canvas.GetComponent<Canvas>();
+            cam = Camera.main;
+            cam.targetTexture = new RenderTexture(1170, 2532, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            (canvas.renderMode, canvas.worldCamera, canvas.planeDistance) = (RenderMode.ScreenSpaceCamera, cam, 9);
+            await Awaitable.WaitForSecondsAsync(1);
+            await Picture("setting off");
+            Press("See the map");
+            await Awaitable.WaitForSecondsAsync(3);
+            await Picture("outside");
+            var b = round.Battle;
+            var me = b.Commanders[0];
+            Check(me.Name == "Ada" && b.Commanders.Length == 2 && me.At == 55 && b.Blocks[55].Home == 0 && b.Blocks[20].Home == 1 && b.Blocks[55].Makes < 0 && b.Blocks[20].Makes < 0, "the match did not arrive as it should");
+            Check(me.Army == 0 && GameObject.Find("Buttons/Main") == null && GameObject.Find("Joystick") == null, "someone far away can play, or has a joystick");
+            var shapes = JsonUtility.FromJson<Places>(round.Blocks.text).blocks;
+            void Stand(int tile) => PracticeRound.Pretend = () => (shapes[tile].lat, shapes[tile].lng);
+            var home = b.Blocks[55];
+            FindFirstObjectByType<OrbitCamera>().Distance = 150;
+            Stand(55);
+            await Awaitable.WaitForSecondsAsync(3);
+            Card("Buttons/Troops");
+            GameObject.Find("Amounts/Split").GetComponent<UnityEngine.UI.Slider>().value = 400;
+            await Awaitable.WaitForSecondsAsync(.3f);
+            Press("Grab 400");
+            await Awaitable.WaitForSecondsAsync(3); // long enough for the server to have said how it is
+            Check(Mathf.FloorToInt(me.Army) == 400, $"400 were grabbed, but the server says {me.Army}");
+            await Picture("home");
+            var next = home.Next.Select(i => b.Blocks[i]).First(x => x.Owner < 0 && x.Name == null && !x.City);
+            Stand(next.Id);
+            await Until(() => me.At == next.Id, "walking by GPS");
+            await Awaitable.WaitForSecondsAsync(2);
+            Card("Buttons/Main");
+            for (var i = 0; i < 11; i++)
+            {
+                await Awaitable.WaitForSecondsAsync(.15f);
+                Card("Buttons/Main");
+                Check(Mathf.Abs(next.Troops - b.R.Neutral + b.R.Hit * (i + 2)) < .1f, $"after {i + 2} taps {next.Troops} are left");
+            }
+            await Awaitable.WaitForSecondsAsync(5);
+            Check(Mathf.Abs(next.Troops - b.R.Neutral + b.R.Hit * 12) < .1f, $"the server counted the taps differently: {next.Troops} are left");
+            await Picture("online");
+            // Out of the app, a long walk, and back in far away.
+            Game.Reload();
+            await Awaitable.WaitForSecondsAsync(1);
+            round = FindFirstObjectByType<PracticeRound>();
+            await Until(() => round.Battle != null && round.Playing, "coming back to the match");
+            Check(round.Battle.Commanders[0].At == next.Id && Mathf.Abs(round.Battle.Blocks[next.Id].Troops - next.Troops) < .1f, "coming back lost the attack");
+        }
+
+        /// Pinches and drags, as two fingers would.
+        async Awaitable Zooming(OrbitCamera orbit, Game game)
+        {
+            async Awaitable Fingers(Vector2 a, Vector2 b, Vector2 moveA, Vector2 moveB, int count)
+            {
+                for (var i = 0; i < 12; i++)
+                {
+                    Touch Finger(int id, Vector2 at, Vector2 move) => new() { fingerId = id, position = at + move * i, deltaPosition = i == 0 ? Vector2.zero : move, phase = i == 0 ? TouchPhase.Began : TouchPhase.Moved };
+                    var now = count == 1 ? new[] { Finger(0, a, moveA) } : new[] { Finger(0, a, moveA), Finger(1, b, moveB) };
+                    orbit.Touches = () => now;
+                    await Awaitable.NextFrameAsync();
+                }
+                orbit.Touches = () => new Touch[0];
+                await Awaitable.WaitForSecondsAsync(1.2f);
+            }
+            float Off()
+            {
+                var at = Camera.main.WorldToViewportPoint(game.Player.position);
+                return Vector2.Distance(at, new(.5f, .5f));
+            }
+            var size = new Vector2(Camera.main.pixelWidth, Camera.main.pixelHeight); // the pictures, not the editor's window
+            var (start, step) = (orbit.Distance, new Vector2(0, size.y * .012f));
+            // Both fingers in the joystick's part of the screen.
+            await Fingers(size * new Vector2(.5f, .5f), size * new Vector2(.5f, .3f), -step * .6f, step * .6f, 2);
+            Check(orbit.Distance > start * 1.5f, $"a pinch on the joystick does nothing: {start} to {orbit.Distance}");
+            for (var i = 0; i < 3 && orbit.Distance < 4000; i++) await Fingers(size * new Vector2(.5f, .5f), size * new Vector2(.5f, .3f), -step * .6f, step * .6f, 2);
+            Check(Off() < .06f, $"zoomed out, the player is {Off():0.00} from the middle");
+            await Picture("zoomed out");
+            await Fingers(size * new Vector2(.5f, .45f), default, new(size.x * .02f, 0), default, 1);
+            Check(Off() > .1f, "dragging does not move the map");
+            for (var i = 0; i < 6 && orbit.Distance > 300; i++) await Fingers(size * new Vector2(.5f, .42f), size * new Vector2(.5f, .38f), step, -step, 2);
+            Check(orbit.Distance < 900 && Mathf.Abs(Camera.main.WorldToViewportPoint(game.Player.position).x - .5f) < .06f, $"zooming in does not end at the player: {orbit.Distance}");
+            orbit.Touches = null;
+            orbit.Distance = 150;
+            await Awaitable.WaitForSecondsAsync(1);
+        }
+
+        /// Touches something that has no words on it.
+        static void Card(string name) => GameObject.Find(name).GetComponent<UnityEngine.UI.Button>().onClick.Invoke();
 
         async Awaitable Play()
         {
@@ -178,6 +516,9 @@ namespace Strife
             if (!good) throw new Exception(problem);
         }
 
+        [Serializable] class Places { public Spot[] blocks; }
+        [Serializable] class Spot { public double lat, lng; }
+
         static async Awaitable Until(Func<bool> done, string what)
         {
             for (var end = Time.realtimeSinceStartup + 30; !done();)
@@ -187,8 +528,8 @@ namespace Strife
             }
         }
 
-        static Paper.Push Button(string words) =>
-            FindObjectsByType<Paper.Push>(FindObjectsSortMode.None).FirstOrDefault(b => b.isActiveAndEnabled && b.Words.text.StartsWith(words));
+        static UnityEngine.UI.Button Button(string words) =>
+            FindObjectsByType<UnityEngine.UI.Button>(FindObjectsSortMode.None).FirstOrDefault(b => b.isActiveAndEnabled && (b is Paper.Push p && p.Words.text.StartsWith(words) || b is Flat.Push f && f.Words.text.StartsWith(words)));
 
         static void Press(string words)
         {

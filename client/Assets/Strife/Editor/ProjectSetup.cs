@@ -58,6 +58,9 @@ namespace Strife.Editor
             var host = ask.StandardOutput.ReadToEnd().Trim();
             Directory.CreateDirectory("Assets/Resources/Local");
             File.WriteAllText("Assets/Resources/Local/server.txt", $"http://{host}.local:8090\n{secret}\n");
+            // The match server, once there is one; see matches/README.md.
+            string Setting(string name) => File.ReadLines("../.env").FirstOrDefault(l => l.StartsWith(name + "="))?.Substring(name.Length + 1).Trim() ?? "";
+            File.WriteAllText("Assets/Resources/Local/matches.txt", $"{Setting("STRIFE_MATCHES")}\n{Setting("STRIFE_KEY")}\n");
         }
 
         /// Lets the app reach a server on the same Wi-Fi.
@@ -271,6 +274,14 @@ namespace Strife.Editor
             scaler.referenceResolution = new Vector2(390, 844);
             var hud = canvas.AddComponent<Hud>();
             (hud.Game, hud.Pawn, hud.Bold, hud.Plain) = (game, pawn, bold, AssetDatabase.LoadAssetAtPath<Font>(Own + "/Fonts/Sansita-Regular.ttf"));
+
+            var practice = new GameObject("Practice").AddComponent<PracticeRound>();
+            (practice.Game, practice.Pawn, practice.Recenter, practice.Orbit, practice.Canvas) = (game, pawn, recenter, orbit, canvas.transform);
+            (practice.Blocks, practice.Piece, practice.Ring) = (AssetDatabase.LoadAssetAtPath<TextAsset>(Own + "/Resources/practice.json"), pieces, pawn.RingMaterial);
+            (practice.Bold, practice.Clean, practice.Medium) = (hud.Bold, AssetDatabase.LoadAssetAtPath<Font>(Own + "/Fonts/FamiljenGrotesk-Bold.ttf"), AssetDatabase.LoadAssetAtPath<Font>(Own + "/Fonts/FamiljenGrotesk-SemiBold.ttf"));
+            var sheet = (TextureImporter)AssetImporter.GetAtPath(Own + "/Resources/pieces.png");
+            (sheet.alphaIsTransparency, sheet.wrapMode, sheet.textureCompression) = (true, TextureWrapMode.Clamp, TextureImporterCompression.CompressedHQ);
+            sheet.SaveAndReimport();
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };

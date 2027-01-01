@@ -12,6 +12,14 @@ namespace Strife
     /// builds started with STRIFE_BENCH set; see client/bench.sh.
     public class Bench : MonoBehaviour
     {
+        static bool Battle => Debug.isDebugBuild && Environment.GetEnvironmentVariable("STRIFE_BENCH") == "battle";
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void Prepare()
+        {
+            if (Battle) PracticeRound.StartWith();
+        }
+
         [RuntimeInitializeOnLoadMethod]
         static void Begin()
         {
@@ -31,6 +39,13 @@ namespace Strife
             var close = orbit.Distance;
             Say($"asked for {Application.targetFrameRate} fps, vsync {QualitySettings.vSyncCount}, low power mode {UnityEngine.iOS.Device.lowPowerModeEnabled}, screen {Screen.currentResolution.refreshRateRatio.value:0} Hz");
             FindFirstObjectByType<OrbitCamera>().Locked = true;
+
+            if (Battle)
+            {
+                yield return Fight(orbit, sky);
+                Say("done");
+                yield break;
+            }
 
             foreach (var (label, distance, hour) in new[] { ("near", orbit.Distance, 15f), ("far", far, 10f), ("night", orbit.Distance, 21f) })
             {
@@ -66,6 +81,53 @@ namespace Strife
                 set(false);
             }
             Say("done");
+        }
+
+        /// A battle played by itself, looking for stutters as well as speed.
+        static IEnumerator Fight(OrbitCamera orbit, Sky sky)
+        {
+            var round = FindFirstObjectByType<PracticeRound>();
+            sky.Hour = 15;
+            round.PlayItself();
+            foreach (var (label, distance, speed) in new[] { ("near", 150f, 1f), ("board", 6400f, 4f), ("near", 150f, 4f) })
+            {
+                (orbit.Distance, round.Speed) = (distance, speed);
+                yield return new WaitForSeconds(2);
+                int frames = 0, late = 0;
+                float worst = 0, start = UnityEngine.Time.realtimeSinceStartup;
+                while (UnityEngine.Time.realtimeSinceStartup - start < 12)
+                {
+                    yield return null;
+                    frames++;
+                    worst = Mathf.Max(worst, UnityEngine.Time.unscaledDeltaTime);
+                    if (UnityEngine.Time.unscaledDeltaTime > .025f) late++;
+                }
+                Say($"battle {label} at {speed}x: {frames / 12f:0} fps, {late} late frames, worst {worst * 1000:0} ms{Phone}");
+                yield return Time("battle " + label);
+                if (label == "board")
+                {
+                    var pipeline = (UniversalRenderPipelineAsset)GraphicsSettings.currentRenderPipeline;
+                    var data = Camera.main.GetUniversalAdditionalCameraData();
+                    void Parts(bool on)
+                    {
+                        foreach (var r in FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                            if (r.name == "Buildings") r.enabled = on;
+                    }
+                    foreach (var (name, set) in new (string, Action<bool>)[]
+                    {
+                        ("without plants", off => TileView.ShowPlants = !off), ("without buildings", off => Parts(!off)),
+                        ("at 70% resolution", off => pipeline.renderScale = off ? .7f : 1), ("without post effects", off => data.renderPostProcessing = !off),
+                    })
+                    {
+                        set(true);
+                        yield return new WaitForSeconds(.5f);
+                        yield return Time("board " + name);
+                        set(false);
+                    }
+                }
+                ScreenCapture.CaptureScreenshot(label == "near" ? "bench-near.png" : "bench-far.png");
+                yield return new WaitForSeconds(1);
+            }
         }
 
         static IEnumerator Time(string label)

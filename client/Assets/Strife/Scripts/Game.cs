@@ -56,12 +56,14 @@ namespace Strife
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             Visiting = PlayerPrefs.GetInt(VisitKey, 1) == 1;
             (ByHand, Joystick) = (Visiting, PlayerPrefs.GetInt(StickKey, 1) == 1);
+            if (PracticeRound.On) (Visiting, ByHand, Joystick) = (true, true, true);
             Location.LocationProviderType = Visiting ? LocationProviderType.StaticLocationProvider : LocationProviderType.UnityLocationProvider;
             At = Server.SignedIn ? Stage.Connecting : Stage.NeedsName;
         }
 
         async void Start()
         {
+            if (PracticeRound.On) return; // it needs no server
             try { await Run(); }
             catch (OperationCanceledException) { } // the scene closed
         }
@@ -238,15 +240,29 @@ namespace Strife
             Changed();
         }
 
+        /// Where the player may not walk, if anywhere.
+        public Func<Vector3, bool> Blocked;
+
+        /// Map units in a meter: Web Mercator stretches away from the equator.
+        public float Stretch => 1 / (Mathf.Cos((float)Map.MapboxMap.MapInformation.LatitudeLongitude.Latitude * Mathf.Deg2Rad) * Map.MapboxMap.MapInformation.Scale);
+
         public void FollowGps() => Follow(true);
 
         /// Moves the player, up to 1 for full speed.
+        public float Stride = 28; // meters a second, by joystick
         public void Steer(Vector3 way)
         {
             if (!Joystick || way == Vector3.zero || !Where(out _)) return;
             if (!ByHand) Follow(false);
             walkingTo = null;
-            Player.position += way * (28 * Time.deltaTime);
+            way *= Stride * Time.deltaTime * (PracticeRound.On ? Stretch : 1);
+            // Slides along whatever is in the way.
+            foreach (var step in new[] { way, new Vector3(way.x, 0, 0), new Vector3(0, 0, way.z) })
+            {
+                if (Blocked != null && Blocked(Player.position + step)) continue;
+                Player.position += step;
+                break;
+            }
         }
 
         void Update()
@@ -288,6 +304,6 @@ namespace Strife
             Reload();
         }
 
-        static void Reload() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+        public static void Reload() => SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 }

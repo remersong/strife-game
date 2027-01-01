@@ -37,10 +37,15 @@ namespace Strife.World
             new() { height = 50, sun = C(0xFFF0D6), power = 1.36f, top = C(0xCEDCDE), side = C(0xBEB2A6), haze = C(0xF6EBD2), zenith = C(0x74BEB8), night = 0 },
         };
 
+        static Texture2D noise, leaves;
+
         void Awake()
         {
-            Shader.SetGlobalTexture("_WorldNoise", Textures.Noise());
-            Shader.SetGlobalTexture("_Leaves", Textures.Leaves());
+            // Held on to, or they would be cleared away when a scene is loaded again.
+            noise = noise != null ? noise : Textures.Noise();
+            leaves = leaves != null ? leaves : Textures.Leaves();
+            Shader.SetGlobalTexture("_WorldNoise", noise);
+            Shader.SetGlobalTexture("_Leaves", leaves);
         }
 
         void Update()

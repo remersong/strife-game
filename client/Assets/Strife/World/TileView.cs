@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -13,6 +14,20 @@ namespace Strife.World
         public static bool ShowPlants = true;
         static readonly List<Vector3> sites = new();
         static float siteReach;
+
+        /// Whether a spot belongs to the board being played on, if there is one. Seen from
+        /// high above, the small scenery outside of it is left out: it costs a lot to draw
+        /// and is smaller than a dot.
+        public static Func<Vector3, bool> InPlay;
+
+        static bool Wanted(Bounds b)
+        {
+            if (InPlay(b.center)) return true;
+            for (var x = -1; x <= 1; x++)
+            for (var z = -1; z <= 1; z++)
+                if (InPlay(b.center + new Vector3(x * b.extents.x, 0, z * b.extents.z))) return true;
+            return false;
+        }
 
         /// Keeps the given spots clear, so nothing grows through a landmark.
         public static void KeepClear(IEnumerable<Vector3> spots, float reach)
@@ -38,6 +53,7 @@ namespace Strife.World
         static readonly Plane[] planes = new Plane[6];
         readonly List<Mesh> made = new();
         readonly List<Group> groups = new();
+        List<List<Vector2>> solids;
         MiniatureMap look;
         float width;
 
@@ -50,6 +66,7 @@ namespace Strife.World
         public void Show(TileMesher tile, float size, MiniatureMap from)
         {
             (look, width, Streets, Moorings) = (from, size, tile.Streets, tile.Moorings);
+            solids = tile.Solids;
             Part("Ground", tile.Ground, look.GroundMaterial, ShadowCastingMode.Off);
             Part("Buildings", tile.Buildings, look.BuildingMaterial, ShadowCastingMode.On);
             Part("Water", tile.Water, look.WaterMaterial, ShadowCastingMode.Off);
@@ -72,6 +89,25 @@ namespace Strife.World
                         center = new Vector3(key % Side + .5f, 0, -(key / Side % Side) - .5f) * size / Side,
                     });
                 }
+        }
+
+        /// Whether a spot is on water or under a large building.
+        public static bool Solid(Vector3 at)
+        {
+            foreach (var view in All)
+            {
+                if (view.solids == null) continue;
+                var q = view.transform.InverseTransformPoint(at);
+                if (q.x < 0 || q.z > 0 || q.x > view.width || q.z < -view.width) continue;
+                foreach (var ring in view.solids)
+                {
+                    var inside = false;
+                    for (int i = 0, j = ring.Count - 1; i < ring.Count; j = i++)
+                        if (ring[i].y > q.z != ring[j].y > q.z && q.x < (ring[j].x - ring[i].x) * (q.z - ring[i].y) / (ring[j].y - ring[i].y) + ring[i].x) inside = !inside;
+                    if (inside) return true;
+                }
+            }
+            return false;
         }
 
         void Part(string label, MeshBuffer buffer, Material material, ShadowCastingMode shadows)
@@ -102,10 +138,12 @@ namespace Strife.World
         void Update()
         {
             if (!ShowPlants || Horizon.Camera == null) return;
+            if (Style.Craft && Horizon.Overview > .8f) return; // folded flat by now
             var eye = Horizon.Camera.transform.position;
             var reach = 560 + Horizon.Distance * 1.9f;
             GeometryUtility.CalculateFrustumPlanes(Horizon.Camera, planes);
             var night = Shader.GetGlobalFloat("_Night");
+            var sparse = InPlay != null && Horizon.Overview > .6f;
             foreach (var g in groups)
             {
                 var kind = look.Props[(int)g.kind];
@@ -116,6 +154,7 @@ namespace Strife.World
                 // Sending things to be drawn costs time even if they turn out to be out of sight.
                 var seen = GeometryUtility.TestPlanesAABB(planes, g.bounds);
                 if (!seen && !(kind.shadow && away < 160)) continue;
+                if (sparse && !Wanted(g.bounds)) continue;
                 if (!g.placed)
                 {
                     var toWorld = transform.localToWorldMatrix;

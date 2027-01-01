@@ -1,0 +1,22 @@
+// The match server on Cloudflare; see matches/README.md. STRIFE_KEY is a secret.
+{
+  "name": "strife-matches",
+  "main": "matches/worker.js",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": true,
+  "containers": [
+    { "class_name": "Player", "image": "matches/Dockerfile", "image_build_context": ".", "instance_type": "basic", "max_instances": 1 }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MATCHES", "class_name": "Match" },
+      { "name": "PLAYER", "class_name": "Player" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Match", "Player"] }],
+  "ratelimits": [
+    { "name": "PLAYS", "namespace_id": "8101", "simple": { "limit": 300, "period": 10 } },
+    { "name": "DOOR", "namespace_id": "8102", "simple": { "limit": 20, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
+}

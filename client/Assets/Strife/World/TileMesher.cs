@@ -83,6 +83,8 @@ namespace Strife.World
         public readonly List<(List<Vector3> line, float half)> Streets = new();
         public readonly List<Vector3> Moorings = new(); // open water, for boats
 
+        /// Outlines of large buildings and water, which nothing can stand on.
+        public readonly List<List<Vector2>> Solids = new();
         const int Cells = 512;
         const byte Free = 0, Grass = 1, Blocked = 2;
         readonly byte[] cells = new byte[Cells * Cells];
@@ -203,6 +205,7 @@ namespace Strife.World
         {
             Fill(Water, rings, .2f * unit, new Color32(255, 255, 255, 255), default, true);
             Mark(rings, Blocked);
+            Solids.Add(rings[0]);
             foreach (var ring in rings)
             {
                 for (var i = 0; i < ring.Count; i++)
@@ -446,13 +449,20 @@ namespace Strife.World
                     if ((h.at - center).sqrMagnitude < (h.reach + reach) * (h.reach + reach)) return;
                 houses.Add((center, reach));
                 Mark(new() { ring }, Blocked);
+                if (craft)
+                {
+                    // The town is only a backdrop, so some homes are left out and none stands out.
+                    if (random.NextDouble() < .38) return;
+                    Props.Add((Prop.House, new(center.x, .1f * unit, center.y), scale * .86f, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg));
+                    return;
+                }
                 // A garden around it.
                 var ahead = along.normalized * 8.2f * scale;
                 var side = new Vector2(ahead.y, -ahead.x) * .82f;
                 var garden = Clip(new() { center - ahead * .7f - side, center - ahead - side * .6f, center - ahead + side * .6f, center - ahead * .7f + side,
                     center + ahead * .7f + side, center + ahead + side * .6f, center + ahead - side * .6f, center + ahead * .7f - side });
                 if (garden.Count > 2 && !garden.Exists(p => lawns[Mathf.Clamp((int)(-p.y / size * Cells), 0, Cells - 1) * Cells + Mathf.Clamp((int)(p.x / size * Cells), 0, Cells - 1)] == Blocked)) Fill(Ground, new() { garden }, .14f * unit, Hex(0xB4D088), new(0, 0, 0, 1));
-                Props.Add((craft && random.NextDouble() < .16 ? Prop.Tower : Prop.House, new(center.x, .1f * unit, center.y), scale, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg + (craft ? Next(-7, 7) : 0)));
+                Props.Add((Prop.House, new(center.x, .1f * unit, center.y), scale, Mathf.Atan2(along.x, along.y) * Mathf.Rad2Deg));
                 return;
             }
             // Smooth away every small corner.
@@ -473,6 +483,7 @@ namespace Strife.World
             }
             var rings = new List<List<Vector2>> { ring };
             Mark(rings, Blocked);
+            Solids.Add(rings[0]);
             var top = Mathf.Clamp(5 + height * .5f, 7, 42) * unit;
             var wall = Hex(0xF4E9D2);
             var painted = Hex(0xDDBF92);
@@ -614,10 +625,10 @@ namespace Strife.World
                 if (CellAt(at) == Free)
                 {
                     // Backyards.
-                    if (random.NextDouble() < clump * (board ? .5f : .8f))
+                    if (random.NextDouble() < clump * (craft ? .2f : board ? .5f : .8f))
                         TryPlant(at, pick < (craft ? .22 : board ? .1 : .45) ? Prop.Bush : palms && pick < .53 ? Prop.Palm : pick < .6 ? Prop.Tall : Prop.Round, Next(.7f, 1.2f), false);
                 }
-                else if (clump > .4f) TryPlant(at, palms && pick < .12 ? Prop.Palm : pick < .3 ? Prop.Tall : pick < .5 ? Prop.Bush : Prop.Round, Next(1, 1.7f), true);
+                else if (clump > (craft ? .52f : .4f)) TryPlant(at, palms && pick < .12 ? Prop.Palm : pick < .3 ? Prop.Tall : pick < .5 ? Prop.Bush : Prop.Round, Next(1, 1.7f), true);
             }
             if (board && !craft) return;
             step = (craft ? 7 : 3.6f) * unit;
@@ -626,7 +637,7 @@ namespace Strife.World
             {
                 var at = new Vector2(x + Next(-.5f, .5f) * step, -y + Next(-.5f, .5f) * step);
                 var cell = CellAt(at);
-                if (craft && Mathf.PerlinNoise(at.x / unit / 23 + 40, at.y / unit / 23 + 700) < .56f) continue;
+                if (craft && Mathf.PerlinNoise(at.x / unit / 23 + 40, at.y / unit / 23 + 700) < .66f || craft && cell != Grass) continue;
                 if (cell == Grass || cell == Free && random.NextDouble() < .3) TryPlant(at, Prop.Tuft, Next(.7f, 1.5f), cell == Grass);
             }
         }

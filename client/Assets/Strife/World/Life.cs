@@ -7,8 +7,8 @@ namespace Strife.World
     /// Things that move by themselves around the player: cars, boats and birds.
     public class Life : MonoBehaviour
     {
-        static int Cars => Style.Board ? 24 : 46;
-        static int Birds => Style.Board ? 30 : 18;
+        static int Cars => Style.Craft ? 10 : Style.Board ? 24 : 46;
+        static int Birds => Style.Craft ? 14 : Style.Board ? 30 : 18;
         const float Range = 620;
 
         public MiniatureMap Look;
@@ -46,7 +46,7 @@ namespace Strife.World
 
         void Update()
         {
-            if (Horizon.Overview > .6f || TileView.All.Count == 0) return;
+            if (Horizon.Overview > .4f || TileView.All.Count == 0) return;
             Drive();
             Row();
             Fly();

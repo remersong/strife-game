@@ -24,3 +24,7 @@
 # Address and key of the practice server, written by ProjectSetup
 /client/Assets/Resources/Local/
 /client/Assets/Resources/Local.meta
+/.wrangler/
+/.dev.vars
+/matches/bin/
+/matches/obj/

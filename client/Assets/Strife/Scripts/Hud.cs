@@ -29,13 +29,18 @@ namespace Strife
 
         void Awake()
         {
+            if (PracticeRound.On)
+            {
+                enabled = false; // it has its own
+                return;
+            }
             (Paper.Bold, Paper.Plain) = (Bold, Plain);
             safe = Paper.Box("Safe area", transform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             Plaques();
             Landmark();
             crateCall = Paper.Box("Crate in reach", safe, new(.5f, 0), new(.5f, 0), new(-110, 44), new(110, 98));
             callCrate = Paper.Button(crateCall, "Open the crate", Paper.Gold, () => Open(Game.CrateInReach()));
-            Joystick();
+            stick = Stick.Make(safe);
             join = Panel("Join");
             sheet = Panel("Sheet");
             Toast();
@@ -81,17 +86,6 @@ namespace Strife
             var b = on.gameObject.AddComponent<Button>();
             b.transition = Selectable.Transition.None;
             b.onClick.AddListener(() => press());
-        }
-
-        void Joystick()
-        {
-            var r = Paper.Box("Joystick", safe, Vector2.zero, Vector2.zero, new(18, 44), new(134, 160));
-            var plate = Paper.Disc(r, 0, 0, 116, new(253, 245, 226, 150));
-            plate.raycastTarget = true;
-            var knob = Paper.Box("Knob", r, new(.5f, .5f), new(.5f, .5f), new(-26, -26), new(26, 26));
-            Paper.Disc(knob, 0, 0, 52, Paper.Gold);
-            stick = r.gameObject.AddComponent<Stick>();
-            stick.Knob = knob;
         }
 
         void Toast()
@@ -250,11 +244,12 @@ namespace Strife
             // Sits high, to leave room for the keyboard.
             if (which == "name")
             {
-                var c = Fresh(join, ref inJoin, 272, 130);
+                var c = Fresh(join, ref inJoin, 334, 100);
                 Paper.Write(Paper.At(c, 20, 20, -20, 52), 44, Paper.Red, TextAnchor.UpperCenter, true).text = "Strife";
                 Paper.Write(Paper.At(c, 24, 80, -24, 44), 16, Paper.Ink, TextAnchor.UpperCenter).text = "Walk your neighborhood, gather troops, and take it with your friends.";
                 var name = Paper.Field(Paper.At(c, 24, 136, -24, 48), "Your name", 20);
                 Paper.Button(Paper.At(c, 24, 198, -24, 52), "Start", Paper.Red, () => _ = Game.SignIn(name.text.Trim()));
+                Paper.Button(Paper.At(c, 24, 260, -24, 50), "Team battle", Paper.Green, PracticeRound.Begin);
             }
             else
             {
@@ -275,13 +270,15 @@ namespace Strife
         void ShowTeam()
         {
             if (Game.Me == null) return;
-            var c = Fresh(sheet, ref inSheet, !Game.Visiting && Game.ByHand ? 496 : 434);
+            var c = Fresh(sheet, ref inSheet, !Game.Visiting && Game.ByHand ? 558 : 496);
             Paper.Write(Paper.At(c, 24, 20, -24, 30), 24, Paper.Ink, bold: true).text = Game.Me.team_name;
             Paper.Write(Paper.At(c, 24, 52, -24, 22), 16, Paper.Faint).text = $"You're {Game.Me.handle}";
             Paper.Write(Paper.At(c, 24, 80, -24, 22), 16, Paper.Ink, TextAnchor.UpperCenter).text = "Friends can join with this code:";
             Paper.Write(Paper.At(c, 24, 102, -24, 44), 34, Paper.Red, TextAnchor.MiddleCenter, true).text = Game.Me.join_code;
             Paper.Button(Paper.At(c, 24, 160, -24, 50), Game.Visiting ? "Play from where I am" : $"Visit {Game.AreaName} from here", Paper.Green, Game.SwitchPlace);
             var y = 222;
+            Paper.Button(Paper.At(c, 24, y, -24, 50), "Team battle", Paper.Red, PracticeRound.Begin);
+            y += 62;
             Paper.Button(Paper.At(c, 24, y, -24, 50), Game.Joystick ? "Hide the joystick" : "Show the joystick", Paper.Blue, () => { Game.ToggleJoystick(); CloseSheet(); });
             y += 62;
             if (!Game.Visiting && Game.ByHand)
@@ -290,7 +287,7 @@ namespace Strife
                 y += 62;
             }
             Paper.Button(Paper.At(c, 24, y, -24, 50), "Sign out", Paper.Wood, Game.SignOut);
-            Paper.Button(Paper.At(c, 24, y + 78, -24, 50), "Back to the map", Paper.Red, CloseSheet);
+            Paper.Button(Paper.At(c, 24, y + 78, -24, 50), "Back to the map", Paper.Wood, CloseSheet);
         }
 
         async void ShowScores()

@@ -55,6 +55,7 @@ namespace Strife
 
         void Awake()
         {
+            if (PracticeRound.On) return; // it draws its own land
             area = JsonUtility.FromJson<File>(AreaFile.text);
             Map.Initialized += _ =>
             {

@@ -1,0 +1,7 @@
+*
+!matches
+!client/Assets/Strife/Practice
+!client/Assets/Strife/Resources/practice.json
+**/bin
+**/obj
+**/*.meta

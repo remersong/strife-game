@@ -31,7 +31,9 @@ Shader "Strife/Miniature"
         float Risen(float2 root)
         {
             float t = saturate((_Board.y - distance(root, _Horizon.xy)) / 90) - 1;
-            return 1 + t * t * (2.9 * t + 1.9);
+            float up = 1 + t * t * (2.9 * t + 1.9);
+            // The carved town folds flat when seen from above, and leaves a clean board.
+            return _Board.z > 0.5 ? up * (1 - smoothstep(0.3, 0.75, _Horizon.w)) : up;
         }
 
         /// Pieces between the player and the camera sink away.
@@ -167,9 +169,9 @@ Shader "Strife/Miniature"
                 through = 0.35 * (1 - _Board.x);
                 if (_Board.z > 0.5 && i.data.w > 0.5)
                 {
-                    // Whatever paint was open that day.
+                    // Greens close to the ground's own, and now and then a blossom.
                     half pick = i.extra.x + 0.5, light_ = dot(albedo, half3(0.3, 0.59, 0.11)) * 2.4;
-                    half3 paint = pick < 0.4 ? half3(0.36, 0.55, 0.2) : pick < 0.62 ? half3(0.16, 0.48, 0.4) : pick < 0.8 ? half3(0.6, 0.55, 0.16) : pick < 0.91 ? half3(0.52, 0.36, 0.62) : half3(0.86, 0.46, 0.5);
+                    half3 paint = pick < 0.5 ? half3(0.30, 0.52, 0.22) : pick < 0.94 ? half3(0.22, 0.46, 0.25) : half3(0.86, 0.50, 0.52);
                     albedo = paint * light_;
                 }
                 #endif
@@ -219,7 +221,13 @@ Shader "Strife/Miniature"
                 {
                     bool roof = i.data.w > 6.5 || i.data.w < 3.5;
                     rim = i.data.w > 4.5 ? i.data.x : 0.8 * (1 - saturate(abs(i.data.y - i.data.z) / 0.7));
-                    if (roof) albedo = lerp(albedo, (owner.rgb * 1.05 + 0.03) * lerp(1, 0.82 + 0.36 * frac(i.extra.x * 5), _Board.z), owner.a * 0.92);
+                    if (_Board.z > 0.5 && !(i.data.w > 5.5 && i.data.w < 6.5))
+                    {
+                        // Background: only a lighter shade of the land it stands on.
+                        half3 pale = roof ? half3(0.56, 0.70, 0.47) : half3(0.76, 0.83, 0.68);
+                        albedo = lerp(pale, lerp(owner.rgb, half3(1, 1, 1), roof ? 0.38 : 0.72), owner.a) * lerp(0.86, 1, saturate(i.data.y / 6));
+                    }
+                    else if (roof) albedo = lerp(albedo, owner.rgb * 1.05 + 0.03, owner.a * 0.92);
                     else if (i.data.w > 5.5) glow = step(0.35, frac(i.extra.x * 7 + round(normal.x) * 0.37 + round(normal.z) * 0.61)) * _Night * half3(1, 0.62, 0.26) * 1.7;
                     else if (i.data.w < 4.5)
                     {
@@ -303,6 +311,45 @@ Shader "Strife/Miniature"
                 #endif
 
                 #if _KIND_GROUND
+                if (_Board.z > 0.5)
+                {
+                    // Flat land, pale streets, and one wash of color over everything a team
+                    // holds. Only where that land ends is there a strong line.
+                    bool lawn = i.data.w > 0.9, road = i.data.w < 0.4;
+                    half3 open = road ? half3(0.74, 0.82, 0.62) : lawn ? half3(0.36, 0.58, 0.28) : half3(0.46, 0.66, 0.36);
+                    half3 tint = road ? lerp(owner.rgb, half3(1, 1, 1), 0.62) : lerp(owner.rgb, half3(1, 1, 1), lawn ? 0.16 : 0.28);
+                    albedo = lerp(open, tint, owner.a * (road ? 0.9 : 0.86));
+                    float hair = max(lerp(0.7, 3, _Horizon.w), away * 0.0009), soft = fwidth(edge) + 0.15;
+                    float rim = lerp(2.2, 13, _Horizon.w) + hair;
+                    if (edge < rim + soft)
+                    {
+                        float2 e = float2(6 * _ZoneFrame.z, 0);
+                        float2 in_ = float2(
+                            SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.xy, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.xy, 0).r,
+                            SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.yx, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.yx, 0).r);
+                        half4 other = SAMPLE_TEXTURE2D_LOD(_ZoneOwners, sampler_ZoneOwners, uv - in_ / max(length(in_), 0.0001) * (edge + 7) * _ZoneFrame.zw, 0);
+                        half ends = saturate(distance(other.rgb * other.a, owner.rgb * owner.a) * 6);
+                        albedo = lerp(albedo, albedo * 0.8 + 0.02, (1 - smoothstep(hair, hair + soft, edge)) * 0.75 * (1 - _Horizon.w));
+                        albedo = lerp(albedo, owner.rgb * 0.82, owner.a * ends * (1 - smoothstep(rim, rim + soft, edge)));
+                    }
+                    // From above it is a board: tiles sawn from painted wood, a little
+                    // rounded, with a dark groove between them.
+                    half board = _Horizon.w;
+                    if (board > 0.01)
+                    {
+                        float saw = max(2.6, away * 0.00085), round_to = saw * 4.5;
+                        float2 e = float2(5 * _ZoneFrame.z, 0);
+                        half2 up = half2(
+                            SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.xy, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.xy, 0).r,
+                            SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv + e.yx, 0).r - SAMPLE_TEXTURE2D_LOD(_ZoneBorders, sampler_ZoneBorders, uv - e.yx, 0).r) * 7;
+                        normal = normalize(normal - half3(up.x, 0, up.y) * (1 - smoothstep(saw, round_to, edge)) * 0.8 * board);
+                        half streak = Noise(float2(i.world.x * 0.0035, i.world.z * 0.05) + broad.r * 0.1).b;
+                        albedo *= 1 + board * ((streak - 0.34) * 0.22 + (broad.r - 0.5) * 0.16);
+                        albedo *= lerp(1, lerp(0.88, 1.05, smoothstep(0, 75, edge)), board);
+                        albedo = lerp(albedo, half3(0.17, 0.12, 0.09), board * 0.85 * border.g * (1 - smoothstep(saw * 0.7, saw * 0.7 + soft, edge)));
+                    }
+                }
+                else {
                 // Zones are cut apart by a groove, like pieces of a wooden puzzle.
                 float groove = max(lerp(0.55, 3.2, _Horizon.w), away * 0.0011);
                 float lip = groove * 3.2;
@@ -330,6 +377,7 @@ Shader "Strife/Miniature"
                     albedo = lerp(albedo, owner.rgb * 1.05, owner.a * (1 - smoothstep(groove + rim, groove + rim + soft, edge)) * 0.9);
                 }
                 albedo = lerp(albedo, half3(0.2, 0.13, 0.09), cut * 0.8);
+                }
                 #endif
 
                 #if !_KIND_PIECE
@@ -340,6 +388,13 @@ Shader "Strife/Miniature"
                     #if !_KIND_WATER
                     half grain = Noise(float2(i.world.x * 0.0022, i.world.z * 0.035) + Noise(i.world.xz * 0.0012).r * 0.12).b;
                     half3 wood = half3(0.72, 0.47, 0.27) * (0.5 + 0.75 * gray) * (0.86 + 0.28 * grain);
+                    // For the carved town, blank and pale instead.
+                    if (_Board.z > 0.5)
+                    {
+                        // The table it lies on: bare wood, with the streets only hinted at.
+                        half3 table = half3(0.62, 0.47, 0.33) * (0.84 + 0.16 * gray) * (0.84 + 0.34 * grain);
+                        wood = lerp(half3(0.70, 0.74, 0.64) * (0.84 + 0.2 * gray), table, _Horizon.w);
+                    }
                     albedo = lerp(wood, albedo, border.g);
                     #endif
                 }
@@ -355,7 +410,7 @@ Shader "Strife/Miniature"
                     // Brush strokes, and the grain showing through.
                     half stroke = Noise(float2(i.world.x * 0.006, i.world.z * 0.052) + broad.r * 0.1).g;
                     half fiber = Noise(float2(i.world.z * 0.24, i.world.x * 0.017)).b;
-                    albedo *= 1 + ((stroke - 0.5) * 0.2 + (fiber - 0.34) * 0.12) * max(close, 0.25);
+                    albedo *= 1 + ((stroke - 0.5) * 0.06 + (fiber - 0.34) * 0.03) * close;
                     #else
                     #if _KIND_PLANT
                     rim = i.data.w > 0.5 && i.data.w < 1.5 ? i.data.x : 0;
@@ -365,18 +420,20 @@ Shader "Strife/Miniature"
                     float shift = i.extra.x * 7;
                     // Pale paint is thin, so warm wood shows through it.
                     half pale = saturate(min(albedo.r, min(albedo.g, albedo.b)) * 1.6 - 0.35);
+                    #if !_KIND_BUILDING
                     albedo *= lerp(half3(1, 1, 1), half3(1, 0.83, 0.62), pale * (1 - 0.7 * i.data.z * step(i.data.w, 0.5)));
+                    #endif
                     half fiber = Noise(float2((q.x + q.z * 0.8) * 0.16 + shift, q.y * 0.02 + shift)).b;
                     half brush = Noise(float2(q.y * 0.045 + shift, (q.x - q.z) * 0.03)).g;
-                    albedo *= 1 + ((fiber - 0.34) * 0.4 + (brush - 0.5) * 0.26) * close;
+                    albedo *= 1 + ((fiber - 0.34) * 0.1 + (brush - 0.5) * 0.08) * close;
                     half worn = smoothstep(0.62, 0.95, rim * 0.8 + (Noise(q.xy * 0.09 + q.z * 0.05 + shift).g - 0.5) * 1.3);
-                    albedo = lerp(albedo, half3(0.68, 0.43, 0.23), worn * 0.7 * close);
+                    albedo = lerp(albedo, half3(0.68, 0.43, 0.23), worn * 0.2 * close);
                     #endif
                 }
                 #endif
 
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.world));
-                half clouds = lerp(0.8, 1, smoothstep(0.35, 0.6, Noise(i.world.xz * 0.00055 + _Time.y * 0.0022).a));
+                half clouds = lerp(0.8, 1, max(_Horizon.w * _Board.z, smoothstep(0.35, 0.6, Noise(i.world.xz * 0.00055 + _Time.y * 0.0022).a)));
                 half facing = dot(normal, sun.direction);
                 half direct = saturate(lerp(facing, facing * 0.5 + 0.5, through + 0.12)) * sun.shadowAttenuation * clouds;
                 half3 light = sun.color * direct + lerp(_AmbientSide.rgb, _AmbientTop.rgb, normal.y * 0.5 + 0.5) * 0.7;
