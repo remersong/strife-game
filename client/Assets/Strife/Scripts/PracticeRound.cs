@@ -136,6 +136,7 @@ namespace Strife
             var kept = Online ? null : Recall(blocks.Length);
             Battle = online != null ? new Battle(Battle.Rules.Lasting(picking || view.hours == 0 ? 12 : view.hours), blocks, online) : kept != null ? new Battle(Battle.Rules.HalfDay(), blocks, kept.state) : new Battle(Battle.Rules.HalfDay(), blocks, 2, 2, random);
             Battle.Happened += Tell;
+            Battle.Told = Online;
             land = new Territory(Array.ConvertAll(shapes, s => Enumerable.Range(0, s.ring.Length / 2).Select(i => (s.ring[i * 2], s.ring[i * 2 + 1])).ToArray()), 1280);
             TileView.InPlay = at => land.At(at) >= 0;
             root = new GameObject("Battle").transform;
@@ -149,7 +150,7 @@ namespace Strife
                 m.shape = m.at.gameObject.AddComponent<MeshFilter>();
                 m.at.GetComponent<MeshRenderer>().sharedMaterial = Piece;
                 m.tag.SetParent(root, false);
-                var order = b.City || b.Home >= 0 ? 7 : 2;
+                var order = b.Landmark || b.Home >= 0 ? 7 : 2;
                 m.edge = new[] { (-1, -1), (-1, 1), (1, -1), (1, 1) }.Select(o => Write(m.tag, Bare, new Vector3(o.Item1, o.Item2) * .42f, order)).ToArray();
                 m.words = Write(m.tag, Bare, Vector3.zero, order + 2);
                 SpriteRenderer Half(Pieces.Kind kind, int above)
@@ -364,7 +365,7 @@ namespace Strife
         void Raise(int i)
         {
             var (m, b) = (marks[i], Battle.Blocks[i]);
-            var stands = b.Owner < 0 ? "" : $"{b.Owner} {string.Join(" ", b.Built)} {string.Join(",", b.Rails)}";
+            var stands = b.Owner < 0 ? "" : $"{b.Owner} {string.Join(" ", b.Built)} {string.Join(" ", b.Better)} {string.Join(",", b.Rails)}";
             if (b.Owner >= 0 && b.Built.Count == 0 && b.Rails.Count == 0) stands = "";
             if (stands == (m.stands ?? "")) return;
             m.stands = stands;
@@ -393,17 +394,18 @@ namespace Strife
                         continue;
                     }
                     var at = m.plots[plot++];
-                    if (kind == Battle.Kind.House) Stand(Models.Barracks(team), m.works, at).localRotation = Quaternion.Euler(0, 35 + plot * 80, 0);
+                    var name = b.Better.Contains(kind) ? "Better" : "Work"; // those are bigger
+                    if (kind == Battle.Kind.House) Stand(Models.Barracks(team), m.works, at, name).localRotation = Quaternion.Euler(0, 35 + plot * 80, 0);
                     else if (kind == Battle.Kind.Mill)
                     {
-                        var mill = Stand(Models.Windmill(team), m.works, at);
+                        var mill = Stand(Models.Windmill(team), m.works, at, name);
                         mill.localRotation = Quaternion.Euler(0, 200, 0);
                         m.sails = Stand(Models.Sails(), mill, new(0, 14.5f, 6));
                         made.Add((m.works, m.sails.GetComponent<MeshFilter>().sharedMesh));
                     }
                     else
                     {
-                        var stand = Stand(Models.MortarBase(), m.works, at);
+                        var stand = Stand(Models.MortarBase(), m.works, at, name);
                         m.barrel = Stand(Models.MortarBarrel(), stand, new(0, 5, 0));
                         m.shot = Stand(Models.Shot(), m.works, at);
                         m.shot.gameObject.SetActive(false);
@@ -428,7 +430,7 @@ namespace Strife
             var (m, b) = (marks[i], Battle.Blocks[i]);
             if (m.works == null) return;
             var now = Time.time;
-            if (m.wall != null) m.wall.localScale = new(1, Mathf.Lerp(.25f, 1, b.Walls / Battle.Stands(b)), 1);
+            if (m.wall != null) m.wall.localScale = new(1, Mathf.Lerp(.25f, 1, b.Walls / Battle.Stands(b)) * (b.Better.Contains(Battle.Kind.Walls) ? 1.5f : 1), 1);
             if (m.sails != null) m.sails.localRotation = Quaternion.Euler(0, 0, now * 50);
             // The cars only run when troops were just sent.
             var ride = (Time.time - m.rodeAt) / 3;
@@ -539,8 +541,8 @@ namespace Strife
                 if (painted != null && colors[i].Equals(painted[i])) continue;
                 var b = Battle.Blocks[i];
                 marks[i].color = ColorOf(b);
-                // Only towers, homes and the lake stand out. Land shows whose it is by its color.
-                marks[i].shape.sharedMesh = b.City || b.Home >= 0 || b.Name != null ? Models.Marker(true, marks[i].color) : null;
+                // Only landmarks and homes stand out. Land shows whose it is by its color.
+                marks[i].shape.sharedMesh = b.Landmark || b.Home >= 0 ? Models.Marker(true, marks[i].color) : null;
             }
             land.Paint(painted = colors);
         }
@@ -570,11 +572,11 @@ namespace Strife
             for (var i = 0; i < marks.Length; i++)
             {
                 var (m, b) = (marks[i], Battle.Blocks[i]);
-                var big = b.City || b.Home >= 0;
+                var big = b.Landmark || b.Home >= 0;
                 var since = Battle.Since(b.ChangedAt);
                 var fighting = Battle.Since(b.FoughtAt) < 3;
                 var lively = 1 + .5f * Mathf.Exp(-3 * since) * Mathf.Cos(since * 11) + (fighting ? .12f * Mathf.Sin(Time.time * 22) : 0);
-                m.at.localScale = Vector3.one * grow * (b.City ? .72f + .6f * above : big ? .56f + .44f * above : .42f + .2f * above) * stretch * lively;
+                m.at.localScale = Vector3.one * grow * (b.Landmark ? .62f + .5f * above : big ? .56f + .44f * above : .42f + .2f * above) * stretch * lively;
                 if (m.site != null)
                 {
                     if (m.site.gameObject.activeSelf == high) m.site.gameObject.SetActive(!high);
@@ -586,7 +588,7 @@ namespace Strife
                 }
                 // Buildings can be told apart from above, too.
                 if (m.works != null)
-                    foreach (Transform work in m.works) if (work != m.wall && !work.name.StartsWith("Track")) work.localScale = Vector3.one * (1 + 1.3f * above);
+                    foreach (Transform work in m.works) if (work != m.wall && !work.name.StartsWith("Track")) work.localScale = Vector3.one * (1 + 1.3f * above) * (work.name == "Better" ? 1.35f : 1);
 
                 // The troops on every tile that can be known about.
                 var words = !picking && (high || Ahead(b)) && Battle.Sees(Me, b) ? Count(b) : "";
@@ -629,6 +631,7 @@ namespace Strife
                 Lay(m.goods, on + cam.transform.up * (show ? size * .62f : 0), size);
                 m.goods.color = new Color(1, 1, 1, placing < 0 || fits ? 1 : .3f);
             }
+            PlaceCrate(grow);
             Outline();
             you.enabled = above > .3f && !picking && (!Online || Present);
             if (you.enabled)
@@ -643,6 +646,27 @@ namespace Strife
                 icon.transform.SetPositionAndRotation(at, cam.transform.rotation);
                 icon.transform.localScale = Vector3.one * size;
             }
+        }
+
+        Transform crate; // troops that lie ready at a landmark
+
+        void PlaceCrate(float grow)
+        {
+            var on = !picking && Battle.Drop >= 0;
+            if (crate == null)
+            {
+                if (!on) return;
+                crate = new GameObject("Crate", typeof(MeshFilter), typeof(MeshRenderer)).transform;
+                crate.SetParent(root, false);
+                crate.GetComponent<MeshFilter>().sharedMesh = Models.Crate();
+                crate.GetComponent<MeshRenderer>().sharedMaterial = Piece;
+            }
+            if (crate.gameObject.activeSelf != on) crate.gameObject.SetActive(on);
+            if (!on) return;
+            // In front of the landmark, and the bigger the further away.
+            crate.localPosition = marks[Battle.Drop].at.localPosition + Quaternion.Euler(0, 160, 0) * Vector3.forward * (14 + 10 * (grow - 1)) * stretch;
+            crate.localScale = Vector3.one * stretch * 1.4f * (1 + 2.6f * (grow - 1)) * (1 + .04f * Mathf.Sin(Time.time * 3));
+            crate.localRotation = Quaternion.Euler(0, 25, 0);
         }
 
         /// Draws around the chosen block, and along a planned rail.
@@ -693,15 +717,16 @@ namespace Strife
                 }
                 return;
             }
-            var name = b.City ? "the lake" : b.Name ?? "a tile";
-            if (news == Battle.News.Built)
+            var name = b.Name ?? "a tile";
+            if (news == Battle.News.Dropped) Say($"{Battle.R.DropTroops:0} troops were left at {name}");
+            else if (news == Battle.News.Built)
             {
-                if (by != Me && b.City && b.Walls > 0) Say($"{Title(by)} walled the lake");
+                if (by != Me && b.Landmark && b.Walls > 0 && b.Built[^1] == Battle.Kind.Walls) Say($"{Title(by)} walled {name}");
             }
             else if (news == Battle.News.Breached)
             {
-                if (by == Me) Say(b.City ? "The lake's walls are down!" : $"Your team broke {Names[was]}' walls");
-                else if (was == Me) Say($"{Title(by)} broke your walls{(b.City || b.Name != null ? $" at {name}" : "")}");
+                if (by == Me) Say(b.Landmark ? $"The walls at {name} are down!" : $"Your team broke {Names[was]}' walls");
+                else if (was == Me) Say($"{Title(by)} broke your walls{(b.Landmark ? $" at {name}" : "")}");
             }
             else if (news == Battle.News.Beaten)
             {
@@ -709,8 +734,13 @@ namespace Strife
                 if (was == Me) Say(mine && Battle.Commanders[Me].Army <= 0 ? "Your army was beaten" : "Your teammate's army was beaten");
                 else if (by == Me && mine) Say($"You beat {Names[was]}");
             }
-            else if (b.City) Say(news == Battle.News.Withered ? was == Me ? "The lake was cut off, and you lost it" : $"{Title(was)} lost the lake: it was cut off" : by == Me ? "Your team took the lake!" : $"{Title(by)} took the lake{(was == Me ? " from you" : "")}");
+            else if (news == Battle.News.Withered)
+            {
+                if (was == Me) Say($"You lost {name}: it was cut off for too long");
+                else if (b.Landmark) Say($"{Title(was)} lost {name}: it was cut off");
+            }
             else if (was == Me && news == Battle.News.Lost) Say($"{Title(by)} took {name} from you{(b.Severed ? " and cut your rail" : "")}");
+            else if (b.Landmark) Say($"{(by == Me ? "Your team" : Title(by))} took {name}{(by == Me ? "!" : "")}");
         }
     }
 }

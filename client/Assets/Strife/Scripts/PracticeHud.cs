@@ -27,7 +27,7 @@ namespace Strife
         // always there
         Text clock, said;
         readonly Text[] stock = new Text[4];
-        Image lakeFlag, lakeBack;
+        Image leadFlag, leadBack;
         Flat.Toy troops, main, map;
         Text nowhere; // why nothing can be done here
         Text gain; // how many could come along from here
@@ -103,11 +103,11 @@ namespace Strife
 
         void Top()
         {
-            // Who holds the lake, and for how much longer that can change.
+            // Who is ahead, and for how much longer that can change.
             var left = Paper.At(safe, 12, 6, 112, 38, "Clock");
             left.gameObject.AddComponent<Image>().color = Color.clear;
-            lakeBack = Flat.Round(Paper.At(left, 2, 6, 26, 26), Flat.Mist, 13, false, false);
-            lakeFlag = Pieces.Put(left, Pieces.Kind.Flag, 6, 10, 18);
+            leadBack = Flat.Round(Paper.At(left, 2, 6, 26, 26), Flat.Mist, 13, false, false);
+            leadFlag = Pieces.Put(left, Pieces.Kind.Flag, 6, 10, 18);
             clock = Flat.Afloat(Flat.Write(left, 34, 0, -2, 38, 18, Flat.Ink, true));
             clock.horizontalOverflow = HorizontalWrapMode.Overflow;
             Press(left, ShowPause);
@@ -191,6 +191,16 @@ namespace Strife
         {
             if (!Present) return;
             var at = Battle.Commanders[Me].At;
+            if (Battle.CanTake(Me))
+            {
+                // Nor are they meant for this.
+                if (Time.unscaledTime - struck < .5f || !Battle.Take(Me)) return;
+                Pass("take");
+                Say($"{Battle.R.DropTroops:0} troops joined you");
+                struck = Time.unscaledTime;
+                freshAt = 0;
+                return;
+            }
             if (Battle.Blocks[at].Owner == Me)
             {
                 // The last taps of an attack are not meant for building.
@@ -210,7 +220,7 @@ namespace Strife
             if (!on) return;
             var me = Battle.Commanders[Me];
             var b = Battle.Blocks[me.At];
-            var (own, has, toll) = (b.Owner == Me, Mathf.FloorToInt(me.Army), Battle.Toll(b));
+            var (own, has, toll) = (b.Owner == Me, Mathf.FloorToInt(me.Army), Battle.Toll(b, Me));
             var above = Orbit.Distance > 700;
             map.Look(above ? Pieces.Kind.Troop : Pieces.Kind.Map, above ? "Back" : "Map");
             troops.Look(default, "Troops", own && Present);
@@ -225,38 +235,46 @@ namespace Strife
             if (lost && nowhere.text != trouble) nowhere.text = trouble;
             troops.Number.text = has.ToString();
             // Waiting here, or at the other stops of the rail.
-            var waiting = own && Present ? Battle.Stops(b.Id).Append(b.Id).Sum(i => b.City && i == b.Id ? 0 : Mathf.Max(0, Mathf.FloorToInt(Battle.Blocks[i].Troops - Battle.R.Keep))) : 0;
+            var waiting = own && Present ? Battle.Stops(b.Id).Append(b.Id).Where(i => Battle.Blocks[i].Linked).Sum(i => Mathf.Max(0, Mathf.FloorToInt(Battle.Blocks[i].Troops - Battle.R.Keep))) : 0;
             var gains = waiting > 0 && has < Battle.R.ArmyMost - 1;
             if (gain.gameObject.activeSelf != gains) gain.gameObject.SetActive(gains);
             if (gains) gain.text = $"+{waiting}";
 
-            if (own) main.Look(Pieces.Kind.House, "Build", b.Linked);
+            if (Battle.CanTake(Me)) main.Look(Pieces.Kind.Troop, "Pick up");
+            else if (own) main.Look(Pieces.Kind.House, "Build", b.Linked);
             else if (b.Home >= 0 || Battle.Walled(b, Me)) main.Look(Pieces.Kind.Lock, "Closed", false);
             else main.Look(Pieces.Kind.Attack, "Attack", Battle.CanAttack(Me));
 
             var free = about.Home >= 0 ? "Can't be taken" : Battle.Walled(about, Me) ? "Needs a mortar" : null;
-            Tell(about, about.Owner == Me ? string.Join(", ", about.Built.Select(k => KindNames[(int)k]))
+            Tell(about, Battle.Drop == about.Id ? $"{Battle.R.DropTroops:0} to pick up" : about.Owner == Me ? about.Linked ? Stands(about) : $"Lost in {Lasts(Battle.CutLeft(about))}"
                 : free ?? (about != b ? "" : Battle.Guarded(me) ? "Beat them first" : has < 2 ? "Out of troops" : $"Takes {toll} troops"));
         }
+
+        /// What is built somewhere, in a few words.
+        static string Stands(Battle.Block b) => string.Join(", ", b.Built.Distinct().Select(k =>
+        {
+            var (many, better, name) = (b.Built.Count(x => x == k) > 1, b.Better.Contains(k), KindNames[(int)k]);
+            return (many ? "2 " : "") + (better ? many ? "better " + name.ToLower() : "Better " + name.ToLower() : many ? name.ToLower() : name) + (many ? "s" : "");
+        }));
 
         /// What a tile makes, and apart from it, who is on it.
         void Tell(Battle.Block b, string state)
         {
             void Put(Text on, string words) { if (on.text != words) on.text = words; }
             var (own, r) = (b.Owner == Me, Battle.R);
-            Put(tileName, b.Home == Me ? "Your home" : b.Home >= 0 ? $"{Title(b.Home)}' home" : b.City ? "The lake" : b.Name ?? (own ? "Your tile" : b.Owner >= 0 ? "Rival tile" : "Open land"));
+            Put(tileName, b.Home == Me ? "Your home" : b.Home >= 0 ? $"{Title(b.Home)}' home" : b.Name ?? (own ? "Your tile" : b.Owner >= 0 ? "Rival tile" : "Open land"));
             Put(tileState, state);
             tileName.rectTransform.offsetMax = new(state == "" ? -6 : -20 - tileState.preferredWidth, tileName.rectTransform.offsetMax.y);
-            var all = b.City ? r.CityMakes : b.Home >= 0 ? r.HomeMakes : 0;
+            var all = b.Home >= 0 ? r.HomeMakes : 0;
             var idle = own && !b.Linked;
             goods.enabled = b.Makes >= 0;
             if (goods.enabled) goods.sprite = Pieces.Get(Pieces.Goods(b.Makes));
             makes.transform.parent.GetComponent<RectTransform>().anchoredPosition = new((goods.enabled ? 40 : 0) + 75, -62);
-            Put(makes, idle ? "Makes nothing" : b.Makes >= 0 ? $"Makes {GoodsNames[b.Makes]}" : all > 0 ? "Makes everything" : "Makes nothing");
-            Put(makesMore, idle ? "cut off from home" : b.Makes >= 0 ? $"{Rate(r.Makes * (b.Built.Contains(Battle.Kind.Mill) ? r.MillTimes : 1))} an hour" : all > 0 ? $"{Rate(all)} of each an hour" : "");
+            Put(makes, idle ? "Makes nothing" : b.Makes >= 0 ? $"Makes {GoodsNames[b.Makes]}" : all > 0 ? "Makes everything" : b.Landmark ? $"Counts as {r.LandmarkCounts} tiles" : "Makes nothing");
+            Put(makesMore, idle ? "cut off from home" : b.Makes >= 0 ? $"{Rate(Battle.Yield(b))} an hour" : all > 0 ? $"{Rate(all)} of each an hour" : b.Landmark ? "and raises more troops" : "");
             var seen = Battle.Sees(Me, b);
             guards.Tell(seen ? Count(b) : "?", TroopsColor(b));
-            Put(troopsMore, !seen ? "too far to see" : own ? "on guard" : "defending");
+            Put(troopsMore, !seen ? "too far to see" : idle ? "stuck here" : own ? "on guard" : "defending");
             troopsSay.anchoredPosition = new(guards.Wide + 12 + troopsSay.pivot.x * 90, troopsSay.anchoredPosition.y);
         }
 
@@ -268,8 +286,8 @@ namespace Strife
             return minutes < 60 ? $"{minutes} min" : minutes % 60 == 0 ? $"{minutes / 60} h" : $"{minutes / 60} h {minutes % 60} min";
         }
         static string Title(string words) => char.ToUpper(words[0]) + words.Substring(1);
-        string NameOf(Battle.Block b) => b.City ? "The lake" : b.Name ?? (b.Makes >= 0 ? $"{Title(GoodsNames[b.Makes])} tile" : "Plain tile");
-        string Small(Battle.Block b) => b.Home == Me ? "your home" : b.City ? "the lake" : b.Name ?? (b.Makes >= 0 ? $"your {GoodsNames[b.Makes]} tile" : "a tile of yours");
+        string NameOf(Battle.Block b) => b.Name ?? (b.Makes >= 0 ? $"{Title(GoodsNames[b.Makes])} tile" : "Plain tile");
+        string Small(Battle.Block b) => b.Home == Me ? "your home" : b.Name ?? (b.Makes >= 0 ? $"your {GoodsNames[b.Makes]} tile" : "a tile of yours");
 
         // ---- building
 
@@ -315,15 +333,22 @@ namespace Strife
             }
             var kind = (Battle.Kind)picked;
             var no = Battle.Hinders(Me, b, kind);
-            pickedWords.text = no ?? kind switch
+            var better = no == null && Battle.Upgrades(b, kind);
+            pickedWords.text = no ?? (better ? kind switch
+            {
+                Battle.Kind.House => $"Raises {Rate(r.HouseGrows * (r.BetterTimes - 1) * b.Built.Count(k => k == kind))} more troops an hour here",
+                Battle.Kind.Walls => "Twice as hard to break",
+                Battle.Kind.Mortar => "Breaks walls twice as fast",
+                _ => $"Makes twice as much {GoodsNames[b.Makes]} here",
+            } : kind switch
             {
                 Battle.Kind.House => $"Raises {Rate(r.HouseGrows)} more troops an hour here",
                 Battle.Kind.Walls => "Nobody gets in without a mortar",
                 Battle.Kind.Mortar => "Breaks walls up to two tiles away",
                 Battle.Kind.Mill => $"Makes {r.MillTimes:0} times as much {GoodsNames[b.Makes]} here",
                 _ => "Joins two tiles, so troops can ride between them",
-            };
-            var price = Battle.Price(kind, b);
+            });
+            var price = Battle.PriceAt(kind, b);
             var kinds = Enumerable.Range(0, 4).Where(k => price[k] > 0).ToArray();
             var wait = 0f;
             for (var i = 0; i < 3; i++)
@@ -339,7 +364,7 @@ namespace Strife
                 priceDots[i].rectTransform.anchoredPosition = new(x + priceDots[i].rectTransform.pivot.x * 38, priceDots[i].rectTransform.anchoredPosition.y);
                 prices[i].rectTransform.anchoredPosition = new(x + 44 + prices[i].rectTransform.pivot.x * 50, prices[i].rectTransform.anchoredPosition.y);
             }
-            buildIt.Words.text = no != null ? "Not here" : wait > 0 ? $"Enough in {Lasts(wait)}" : kind == Battle.Kind.Rail ? "Choose where to" : $"Build {(kind == Battle.Kind.Walls ? "walls" : KindNames[picked].ToLower())}";
+            buildIt.Words.text = no != null ? "Not here" : wait > 0 ? $"Enough in {Lasts(wait)}" : kind == Battle.Kind.Rail ? "Choose where to" : $"{(better ? "Improve" : "Build")} {(kind == Battle.Kind.Walls ? "walls" : KindNames[picked].ToLower())}";
             buildIt.Allow(no == null && wait <= 0);
         }
 
@@ -400,7 +425,19 @@ namespace Strife
             split = at.gameObject.AddComponent<Slider>();
             (split.handleRect, split.wholeNumbers, split.transition) = (knob, true, Selectable.Transition.None);
             split.onValueChanged.AddListener(_ => FillTroops());
-            troopAct = Flat.Button(Paper.At(amounts, 20, 222, -20, 58), "", Flat.Main, () =>
+            for (var i = 0; i < 3; i++)
+            {
+                var k = i;
+                var at3 = Paper.Box(Shares[i], amounts, new(i / 3f, 1), new((i + 1) / 3f, 1), new(i == 0 ? 20 : 4, -248), new(i == 2 ? -20 : -4, -210));
+                shares[i] = Flat.Round(at3, Flat.Mist, 14);
+                Flat.Write(at3, 0, 0, -1, 38, 16, Flat.Ink, true, TextAnchor.MiddleCenter).text = Shares[i];
+                Press(at3, () =>
+                {
+                    PlayerPrefs.SetInt("troops.share", k);
+                    split.value = Share(k);
+                });
+            }
+            troopAct = Flat.Button(Paper.At(amounts, 20, 264, -20, 58), "", Flat.Main, () =>
             {
                 var moved = Mathf.RoundToInt(split.value) - Mathf.FloorToInt(Battle.Commanders[Me].Army);
                 if (!Battle.Move(Me, moved, source)) return;
@@ -410,8 +447,18 @@ namespace Strife
             }, 21);
         }
 
-        /// Opens the troop sheet. If there are troops to grab, it is set to grab them;
-        /// if not, to leave half.
+        static readonly string[] Shares = { "Leave all", "Half", "Take all" };
+        readonly Image[] shares = new Image[3];
+
+        /// How many would be with the player after one of those. Taking all leaves a few on guard.
+        int Share(int which)
+        {
+            var (b, with) = (Battle.Blocks[source], Mathf.FloorToInt(Battle.Commanders[Me].Army));
+            var goes = which == 0 ? 0 : which == 1 ? (with + Mathf.FloorToInt(b.Troops)) / 2 : with + Battle.Gift(Me, b);
+            return Mathf.Clamp(goes, 0, (int)split.maxValue);
+        }
+
+        /// Opens the troop sheet, set to what was chosen last if that moves anyone.
         void MoveTroops()
         {
             Show(Menu.Troops, Battle.Commanders[Me].At);
@@ -430,8 +477,8 @@ namespace Strife
                 o.count.text = Mathf.FloorToInt(b.Troops).ToString();
             }
             (amounts.offsetMin, amounts.offsetMax) = (new(0, joined ? -80 : 0), new(0, joined ? -80 : 0));
-            troopSheet.offsetMax = new(0, joined ? 398 : 318);
-            From(Battle.Gift(Me, Battle.Blocks[chosen]) > 0 || Battle.Blocks[chosen].City ? chosen : tiles.OrderByDescending(i => Battle.Gift(Me, Battle.Blocks[i])).First());
+            troopSheet.offsetMax = new(0, joined ? 440 : 360);
+            From(Battle.Gift(Me, Battle.Blocks[chosen]) > 0 || !Battle.Blocks[chosen].Linked ? chosen : tiles.OrderByDescending(i => Battle.Gift(Me, Battle.Blocks[i])).First());
         }
 
         /// Picks whose troops to move.
@@ -439,10 +486,11 @@ namespace Strife
         {
             source = tile;
             var (b, me) = (Battle.Blocks[tile], Battle.Commanders[Me]);
-            int with = Mathf.FloorToInt(me.Army), total = with + Mathf.FloorToInt(b.Troops), gift = b.City ? 0 : Battle.Gift(Me, b);
-            (split.minValue, split.maxValue) = (0, Mathf.Max(1, Mathf.Min(total - 1, Battle.R.ArmyMost)));
-            split.SetValueWithoutNotify(gift > 0 ? Mathf.Min(split.maxValue, with + gift) : with / 2);
-            stays.text = tile == chosen ? "stay here" : b.Home == Me ? "stay at home" : $"stay at {NameOf(b)}";
+            int with = Mathf.FloorToInt(me.Army), total = with + Mathf.FloorToInt(b.Troops), gift = Battle.Gift(Me, b);
+            (split.minValue, split.maxValue) = (0, Mathf.Max(1, b.Linked ? Mathf.Min(total - 1, Battle.R.ArmyMost) : with));
+            var last = PlayerPrefs.GetInt("troops.share", 2);
+            split.SetValueWithoutNotify(!b.Linked ? with : Share(last) != with ? Share(last) : gift > 0 ? with + gift : with / 2);
+            stays.text = !b.Linked ? "stuck here for now" : tile == chosen ? "stay here" : b.Home == Me ? "stay at home" : $"stay at {NameOf(b)}";
             foreach (var o in stops)
             {
                 var on = o.tile == tile;
@@ -458,7 +506,8 @@ namespace Strife
             int with = Mathf.FloorToInt(me.Army), goes = Mathf.RoundToInt(split.value), moved = goes - with;
             withCount.text = goes.ToString();
             hereCount.text = (Mathf.FloorToInt(b.Troops) - moved).ToString();
-            troopAct.Words.text = moved > 0 ? $"Grab {moved}" : moved < 0 ? source == chosen ? $"Leave {-moved}" : $"Send {-moved}" : "Slide to move troops";
+            troopAct.Words.text = moved > 0 ? $"Grab {moved}" : moved < 0 ? source == chosen ? $"Leave {-moved}" : $"Send {-moved}" : b.Linked ? "Slide to move troops" : "Cut off: none can leave";
+            for (var i = 0; i < 3; i++) shares[i].color = goes == Share(i) && moved != 0 ? Flat.White : Flat.Mist;
             troopAct.Allow(moved != 0);
         }
 
@@ -567,11 +616,8 @@ namespace Strife
             for (var k = 0; k < 4; k++) stock[k].text = Mathf.FloorToInt(Battle.Stock[Me][k]).ToString();
             var left = Mathf.CeilToInt(Battle.Left * Battle.R.Pace / 60);
             clock.text = left >= 60 ? $"{left / 60}h {left % 60:00}m" : $"{left} min";
-            var city = Battle.Blocks[Battle.CityId];
-            lakeBack.color = city.Owner < 0 ? Flat.Mist : Colors[city.Owner];
-            // The flag shakes while the lake is fought over.
-            var alarm = Battle.Fighting(city) || Battle.Time - city.HitAt < 2;
-            lakeBack.transform.localScale = Vector3.one * (alarm ? 1.12f + .1f * Mathf.Sin(Time.unscaledTime * 12) : 1);
+            var ahead = Battle.Leader();
+            leadBack.color = ahead < 0 ? Flat.Mist : Colors[ahead];
 
             // Walking off closes what was being read about a tile.
             if (menu == Menu.Tile && stick.Push.magnitude > .3f) Close();
@@ -596,6 +642,17 @@ namespace Strife
                 var cut = Battle.Blocks.Count(x => x.Owner == Me && !x.Linked);
                 if (hit != null) Warn(hit.Walls > 0 ? $"A mortar is breaking your walls at {Small(hit)}" : $"{Title(Small(hit))} is under attack");
                 else if (cut > wasCut) Warn(cut == 1 ? "One of your tiles is cut off from home" : $"{cut} of your tiles are cut off from home");
+                else
+                {
+                    // Once more when little time is left to join it again.
+                    warnedOf.RemoveWhere(i => Battle.Blocks[i].Owner != Me || Battle.Blocks[i].Linked);
+                    var soon = Battle.Blocks.FirstOrDefault(x => x.Owner == Me && !x.Linked && Battle.CutLeft(x) < Battle.R.CutLasts / 4 && !warnedOf.Contains(x.Id));
+                    if (soon != null)
+                    {
+                        warnedOf.Add(soon.Id);
+                        Warn($"{Title(Small(soon))} is cut off, and lost in {Lasts(Battle.CutLeft(soon))}");
+                    }
+                }
                 wasCut = cut;
             }
             Fill();
@@ -608,6 +665,7 @@ namespace Strife
         }
 
         int wasCut;
+        readonly HashSet<int> warnedOf = new();
 
         // ---- cards
 
@@ -635,8 +693,8 @@ namespace Strife
         void ShowIntro()
         {
             var c = Sheet(318);
-            Pieces.Put(c, Pieces.Kind.City, 110, 12, 100);
-            Flat.Write(c, 20, 110, -20, 62, 22, Flat.Ink, true, TextAnchor.MiddleCenter).text = "Hold the lake when\nthe twelve hours are up";
+            Pieces.Put(c, Pieces.Kind.Map, 110, 12, 100);
+            Flat.Write(c, 20, 110, -20, 62, 22, Flat.Ink, true, TextAnchor.MiddleCenter).text = "Hold the most land when\nthe twelve hours are up";
             Flat.Button(Paper.At(c, 20, 188, -20, 56), "Start", Flat.Main, Play, 21);
             Leave(c, 256);
         }
@@ -645,14 +703,28 @@ namespace Strife
         void ShowPause()
         {
             if (!Playing || ended) return;
-            var city = Battle.Blocks[Battle.CityId];
-            var c = Sheet(Online ? 318 : 376);
+            var c = Sheet(Online ? 426 : 484);
             Flat.Write(c, 20, 20, -20, 34, 24, Flat.Ink, true, TextAnchor.MiddleCenter).text = $"{Lasts(Battle.Left)} left";
-            Flat.Write(c, 20, 54, -20, 24, 16, Flat.Soft, false, TextAnchor.MiddleCenter).text = city.Owner < 0 ? "Nobody holds the lake" : city.Owner == Me ? "Your team holds the lake" : $"{Title(city.Owner)} hold the lake";
-            Scores(c, 88, -1);
-            Flat.Button(Paper.At(c, 20, 184, -20, 56), "Back to the map", Flat.Main, Play, 21);
-            if (!Online) Flat.Button(Paper.At(c, 20, 256, -20, 46), "Start a new battle", Flat.Plain, Again, 18);
-            Leave(c, Online ? 256 : 314);
+            Flat.Write(c, 20, 54, -20, 24, 16, Flat.Soft, false, TextAnchor.MiddleCenter).text = $"Most land wins. Landmarks count as {Battle.R.LandmarkCounts}.";
+            Scores(c, 84, -1);
+            // What the team has, and what it gains.
+            var (has, grows) = Battle.Strength(Me);
+            Flat.Round(Paper.At(c, 26, 176, -26, 1.5f), Flat.Line, .75f, false, false);
+            void Line(float y, string what, string much)
+            {
+                Flat.Write(c, 26, y, -120, 30, 17, Flat.Ink).text = what;
+                Flat.Write(c, 120, y, -26, 30, 17, Flat.Ink, true, TextAnchor.MiddleRight).text = much;
+            }
+            Line(186, "Your troops", $"{has:#,0}");
+            Line(216, "More each hour", $"{float.Parse(Rate(grows)):#,0}");
+            for (var k = 0; k < 4; k++)
+            {
+                Pieces.Put(c, Pieces.Goods(k), 24 + k * 70, 250, 26);
+                Flat.Write(c, 53 + k * 70, 250, 44, 26, 17, Flat.Ink, true).text = Rate(Battle.Income(Me, k));
+            }
+            Flat.Button(Paper.At(c, 20, 292, -20, 56), "Back to the map", Flat.Main, Play, 21);
+            if (!Online) Flat.Button(Paper.At(c, 20, 364, -20, 46), "Start a new battle", Flat.Plain, Again, 18);
+            Leave(c, Online ? 364 : 422);
         }
 
         void Again()
@@ -669,7 +741,7 @@ namespace Strife
             {
                 Flat.Round(Paper.At(c, 26, y + 10 + i * 40, 20, 20), Colors[i], 10, false, false);
                 Flat.OneLine(Flat.Write(c, 58, y + i * 40, -90, 40, 17, Flat.Ink, i == first)).text = People(i) is { Length: > 0 } people ? $"{Title(i)}: {people}" : Title(i);
-                Flat.Write(c, 58, y + i * 40, -26, 40, 17, Flat.Ink, true, TextAnchor.MiddleRight).text = $"{Battle.Count(i)} tiles";
+                Flat.Write(c, 58, y + i * 40, -26, 40, 17, Flat.Ink, true, TextAnchor.MiddleRight).text = $"{Battle.Score(i)}";
             }
         }
 
@@ -680,8 +752,8 @@ namespace Strife
             Keep();
             var winner = Battle.Leader();
             var c = Sheet(390);
-            Flat.Write(c, 20, 22, -20, 40, 30, Flat.Ink, true, TextAnchor.MiddleCenter).text = winner == Me ? "Your team won!" : $"{Title(winner)} won";
-            Flat.Write(c, 20, 64, -20, 26, 16, Flat.Soft, false, TextAnchor.MiddleCenter).text = Battle.Blocks[Battle.CityId].Owner >= 0 ? $"{(winner == Me ? "Your team" : "They")} held the lake at the end." : "Nobody held the lake, so land decided it.";
+            Flat.Write(c, 20, 22, -20, 40, 30, Flat.Ink, true, TextAnchor.MiddleCenter).text = winner < 0 ? "It's a draw" : winner == Me ? "Your team won!" : $"{Title(winner)} won";
+            Flat.Write(c, 20, 64, -20, 26, 16, Flat.Soft, false, TextAnchor.MiddleCenter).text = winner < 0 ? "Both hold as much land." : "Landmarks count as three tiles.";
             Scores(c, 104, winner);
             Flat.Button(Paper.At(c, 20, 246, -20, 56), "Play again", Flat.Main, Again, 21);
             Leave(c, 318);

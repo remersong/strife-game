@@ -151,6 +151,12 @@ namespace Strife
             await Awaitable.WaitForSecondsAsync(.3f);
             await Picture("full tile");
             Check(!GameObject.Find("Build sheet/Do").GetComponent<Button>().interactable, "a third building is offered on a full tile");
+            var stood = b.Stands(next);
+            Card("Build sheet/Walls");
+            await Awaitable.WaitForSecondsAsync(.3f);
+            await Picture("improve");
+            Make("Walls");
+            Check(b.Stands(next) > stood * 1.9f && next.Built.Count == 2, "the walls were not improved");
             Make("Rail");
             await Awaitable.WaitForSecondsAsync(2);
             round.Touch(home);
@@ -214,6 +220,47 @@ namespace Strife
             await Picture("rival");
             round.Speed = 12 * Quick;
             await Until(() => b.Time > 420 && b.Blocks.Any(x => x.Owner == 0 && x.Linked && x.Home < 0 && !x.City && x.Next.Any(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0)), "the middle of the battle");
+            // How the team is doing.
+            (round.Speed, round.Autopilot, orbit.Distance) = (.05f * Quick, null, 150);
+            await Awaitable.WaitForSecondsAsync(.5f);
+            Card("Clock");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("team card");
+            Press("Back to the map");
+            // Troops left at a landmark, with nobody else around.
+            await Until(() => b.Drop >= 0, "troops left at a landmark");
+            void Visit(int tile)
+            {
+                foreach (var c in b.Commanders.Where(c => c.Team != 0 && c.At == tile)) c.Army = 0;
+                game.Player.position = round.MiddleOf(tile) + new Vector3(0, 0, -45);
+                orbit.Heading = 0;
+            }
+            var spot = b.Drop;
+            Visit(spot);
+            await Until(() => me.At == spot, "reaching the troops");
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            me.Army = 100;
+            await Picture("drop");
+            Card("Buttons/Map");
+            await Awaitable.WaitForSecondsAsync(2.5f);
+            await Picture("drop from above");
+            Card("Buttons/Map");
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            Card("Buttons/Main");
+            Check(me.Army > 299 && b.Drop < 0, $"the troops were not picked up: {me.Army}");
+            // Land far from everything else.
+            var lone = b.Blocks.First(x => x.Owner < 0 && !x.Landmark && x.Next.All(n => b.Blocks[n].Owner != 0));
+            (lone.Owner, lone.Linked, lone.Troops) = (0, false, 120);
+            Visit(lone.Id);
+            await Until(() => me.At == lone.Id, "reaching the lone tile");
+            await Awaitable.WaitForSecondsAsync(1.5f);
+            await Picture("cut off");
+            Card("Buttons/Troops");
+            await Awaitable.WaitForSecondsAsync(.5f);
+            await Picture("cut off troops");
+            Check(GameObject.Find("Amounts/Split").GetComponent<UnityEngine.UI.Slider>().maxValue <= me.Army, "troops can leave a tile that is cut off");
+            Card("Troop sheet/Close");
+            (lone.Owner, lone.Linked) = (-1, false);
             // A mortar next to a rival's walls, set up by hand.
             var gun = b.Blocks.First(x => x.Owner == 0 && x.Linked && x.Home < 0 && !x.City && x.Next.Any(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0));
             var goal = b.Blocks[gun.Next.First(n => b.Blocks[n].Owner > 0 && b.Blocks[n].Home < 0)];
@@ -286,7 +333,7 @@ namespace Strife
             await Picture("picking");
             Check(!Button("Start the match").interactable, "it can start without homes");
             round.Pick(round.Battle.CityId);
-            Check(round.Battle.Blocks[round.Battle.CityId].Owner < 0, "someone starts on the lake");
+            Check(round.Battle.Blocks[round.Battle.CityId].Owner < 0, "someone starts on a landmark");
             round.Pick(20);
             round.Pick(55);
             await Awaitable.WaitForSecondsAsync(1.5f);

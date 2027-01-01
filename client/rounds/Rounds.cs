@@ -45,9 +45,11 @@ static class Rounds
         var (one, others) = Ways[args[2]];
         var rules = Battle.Rules.HalfDay();
         var each = 2; // players on a team
+        var seed = 9000;
         float every = 60, stay = 8; // how often they look, and for how long, in seconds of battle
         foreach (var set in args.Skip(3).Select(x => x.Split('=')))
         {
+            if (set[0] == "Seed") { seed = int.Parse(set[1]); continue; }
             if (set[0] == "Each") { each = int.Parse(set[1]); continue; }
             if (set[0] == "Every") { every = float.Parse(set[1]); continue; }
             if (set[0] == "For") { stay = float.Parse(set[1]); continue; }
@@ -59,24 +61,26 @@ static class Rounds
         var armies = new List<float>();
         var firsts = new List<float>();
         var unspent = new float[4];
-        float took = 0, early = 0, late = 0, empty = 0, looks = 0, stolen = 0, lake = 0;
+        float took = 0, early = 0, late = 0, empty = 0, looks = 0, stolen = 0, neutral = 0, taken = 0, margin = 0;
         var meets = new List<float>(); // when the two teams first have neighboring land
-        int wins = 0, flips = 0, steady = 0, held = 0;
+        float wins = 0;
+        int flips = 0, steady = 0, held = 0;
         for (var s = 0; s < n; s++)
         {
-            var random = new Random(s + 9000);
+            var random = new Random(s + seed);
             var g = new Battle(rules, Load(args[0]), 2, each, random);
             var rivals = Enumerable.Range(0, 2 * each).Select(i =>
             {
                 var chosen = i / each == s % 2;
                 return new Rival(g, i, chosen ? one : others, random) { Every = !chosen ? every : args[2] == "always on" ? 0 : args[2] == "twice" ? every / 2 : every, For = stay };
             }).ToArray();
-            g.Happened += (news, b, by, was) => { if (b.City && news is Battle.News.Took or Battle.News.Lost or Battle.News.Withered) flips++; if (news == Battle.News.Breached) breached++; };
+            g.Happened += (news, b, by, was) => { if (news == Battle.News.Withered) neutral++; if (news == Battle.News.Dropped) taken++; if (news == Battle.News.Breached) breached++; };
             g.Happened += (news, b, by, was) => { if (news is not (Battle.News.Took or Battle.News.Lost)) return; took++; if (news == Battle.News.Lost) stolen++; if (g.Time < 75) early++; if (g.Left < 300) late++; };
             var first = new float[2];
             g.Happened += (news, b, by, was) => { if (news == Battle.News.Built && first[by] == 0) first[by] = g.Time; };
             var half = -1;
-            float met = rules.Length, lakeAt = rules.Length;
+            var met = rules.Length;
+            var led = -1;
             var next = 0f;
             while (!g.Over)
             {
@@ -85,7 +89,7 @@ static class Rounds
                     next += 10;
                     looks += g.Commanders.Length;
                     if (met == rules.Length && g.Blocks.Any(b => b.Owner == 0 && b.Next.Any(i => g.Blocks[i].Owner == 1))) met = g.Time;
-                    if (lakeAt == rules.Length && g.Blocks[g.CityId].Owner >= 0) lakeAt = g.Time;
+                    if (g.Time > 75 && g.Score(0) != g.Score(1) && led != (led = g.Leader())) flips++;
                     empty += g.Commanders.Count(c => c.Army < rules.Keep);
                     armies.AddRange(g.Commanders.Select(c => c.Army));
                 }
@@ -94,16 +98,16 @@ static class Rounds
                 if (half < 0 && g.Left < rules.Length / 2) half = g.Leader();
             }
             meets.Add(met);
-            lake += lakeAt / n;
+            margin += (float)Math.Max(g.Score(0), g.Score(1)) / Math.Max(1, Math.Min(g.Score(0), g.Score(1))) / n;
             foreach (var b in g.Blocks) foreach (var k in b.Built) built[(int)k]++;
             built[4] += g.Blocks.Sum(b => b.Rails.Count) / 2;
             for (var k = 0; k < 4; k++) unspent[k] += g.Stock.Average(x => x[k]) / n;
             firsts.AddRange(first.Select(t => t == 0 ? rules.Length : t));
-            if (g.Leader() == s % 2) wins++;
+            wins += g.Leader() == s % 2 ? 1 : g.Leader() < 0 ? .5f : 0;
             if (g.Leader() == half) steady++;
             held += g.Blocks.Count(b => b.Owner >= 0);
         }
-        Console.WriteLine($"{string.Join(" ", args.Skip(2)),-9} wins {100 * wins / n}% (even is 50%), {took / n / each / 2:0.0} tiles taken each, {early / n / each / 2:0.0} in the first hour, {late / n / each / 2:0.0} in the last four, {stolen / n:0.0} from each other, teams meet after {meets.Average() / 75:0.0} h ({meets.Max() / 75:0.0} at most), lake first held after {lake / 75:0.0} h, out of troops {100 * empty / looks:0}% of the time, city changes hands {(float)flips / n:0.0} times, leader at half time wins {100 * steady / n}%, {held / n} blocks held, {breached / (float)n:0.0} walls broken; standing at the end: houses {built[0] / (float)n:0.0}, walls {built[1] / (float)n:0.0}, mortars {built[2] / (float)n:0.0}, mills {built[3] / (float)n:0.0}, track {built[4] / (float)n:0.0}; armies usually {Mid(.5f):0}, at most {Mid(1):0}; first building after {firsts.Average():0} s; left unspent {string.Join("/", unspent.Select(x => x.ToString("0")))}");
+        Console.WriteLine($"{string.Join(" ", args.Skip(2)),-9} wins {100 * wins / n:0}% (even is 50%), {took / n / each / 2:0.0} tiles taken each, {early / n / each / 2:0.0} in the first hour, {late / n / each / 2:0.0} in the last four, {stolen / n:0.0} from each other, teams meet after {meets.Average() / 75:0.0} h ({meets.Max() / 75:0.0} at most), {neutral / n:0.0} turned neutral, {taken / n:0.0} drops, winner has {margin:0.00} times the land, out of troops {100 * empty / looks:0}% of the time, lead changes {(float)flips / n - 1:0.0} times, leader at half time wins {100 * steady / n}%, {held / n} blocks held, {breached / (float)n:0.0} walls broken; standing at the end: houses {built[0] / (float)n:0.0}, walls {built[1] / (float)n:0.0}, mortars {built[2] / (float)n:0.0}, mills {built[3] / (float)n:0.0}, track {built[4] / (float)n:0.0}; armies usually {Mid(.5f):0}, at most {Mid(1):0}; first building after {firsts.Average():0} s; left unspent {string.Join("/", unspent.Select(x => x.ToString("0")))}");
         float Mid(float share) => armies.OrderBy(x => x).ElementAt((int)((armies.Count - 1) * share));
         return 0;
     }
@@ -139,7 +143,7 @@ static class Rounds
         That(Math.Abs(me.Army - (army - defenders - g.R.Keep)) < .1f, "unclaimed land costs one troop for each defender");
 
         army = me.Army;
-        That(g.Drop(0, .5f) && Math.Abs(me.Army + free.Troops - army - g.R.Keep) < 1.5f, "leaving troops loses none");
+        That(g.Leave(0, .5f) && Math.Abs(me.Army + free.Troops - army - g.R.Keep) < 1.5f, "leaving troops loses none");
         (army, defenders) = (me.Army, free.Troops);
         That(g.Move(0, 5) && me.Army == army + 5 && free.Troops == defenders - 5 && !g.Move(0, 500), "troops can be grabbed, but not more than there are");
         That(!g.Sees(1, free), "far away nobody can tell how strong a block is");
@@ -147,7 +151,10 @@ static class Rounds
         That(!g.Build(0, free, Battle.Kind.Walls), "nothing is built without the resources");
         for (var k = 0; k < 4; k++) g.Stock[0][k] = 1000;
         That(g.Build(0, free, Battle.Kind.Walls) && g.Stock[0][1] == 1000 - g.Price(Battle.Kind.Walls, free)[1], "building takes its price");
-        That(!g.Build(0, free, Battle.Kind.Walls) && g.Build(0, free, Battle.Kind.House) && !g.Build(0, free, Battle.Kind.House), "a block fits two buildings, and one set of walls");
+        That(g.Build(0, free, Battle.Kind.House) && g.Hinders(0, free, Battle.Kind.Mortar) != null, "a block fits two buildings");
+        var (grew, stood) = (g.Growth(free).grows, g.Stands(free));
+        That(g.Build(0, free, Battle.Kind.Walls) && g.Stands(free) == 2 * stood && free.Built.Count == 2 && !g.Build(0, free, Battle.Kind.Walls), "walls can be made better, once");
+        That(g.Build(0, free, Battle.Kind.House) && Math.Abs(g.Growth(free).grows - grew - g.R.HouseGrows) < .001f, "so can a house");
         var raider = g.Commanders[1];
         (raider.At, raider.Army, me.At) = (free.Id, 500, home.Id);
         Run(g, 10);
@@ -171,8 +178,8 @@ static class Rounds
         That(g.Build(1, post, Battle.Kind.Mortar), "a mortar can go up next to walls");
         Run(g, 1);
         That(post.Aim == free.Id && free.Walls < g.Stands(free), "it fires at the walls");
-        Run(g, 90);
-        That(free.Walls == 0 && free.Built.Count == 1, "walls come down, and the house still stands");
+        Run(g, 180);
+        That(free.Walls == 0 && free.Built.Count == 1 && free.Better.Count == 1 && !g.Build(0, free, Battle.Kind.Walls), "walls come down and can't go up again under a mortar, and the house still stands");
         (raider.At, raider.Army) = (free.Id, 500);
         Run(g, 40);
         That(free.Owner == 1 && free.Built.Count == 0 && free.Rails.Count == 0 && home.Rails.Count == 0 && free.Severed, "losing a block destroys everything on it, and cuts its rail");
@@ -200,18 +207,30 @@ static class Rounds
         That(g.Blocks[free.Id].Linked == false, "the taker's land is cut off too, far from its home");
         foe.At = Array.FindIndex(g.Blocks, b => b.Home == 1);
         foe.Army = 0;
-        Run(g, 30);
-        That(free.Owner == -1, "land cut off starves");
+        (free.Owner, free.Troops, free.CutAt) = (0, 10, -1);
+        (g.Commanders[0].At, g.Commanders[0].ByHand) = (free.Id, true);
+        Run(g, 20);
+        That(free.Owner == 0 && free.Troops > 12 && !g.Move(0, 5) && g.Gift(0, free) == 0, "land cut off goes on raising troops, but gives none out");
+        That(g.Move(0, -5), "though some can be left there");
+        var bridge = (free.Linked = true) && g.Move(0, 5);
+        That(bridge, "joined again, they can be taken");
+        free.Linked = false;
+        var troops = free.Troops;
+        Run(g, 50);
+        That(free.Owner == -1 && free.Troops >= troops, "cut off for long it is nobody's, and its troops defend it");
         foe.Army = 50;
         foe.At = home.Id;
         Run(g, 10);
         That(home.Owner == 0 && foe.Army == 50, "homes cannot be taken");
-        var lake = g.Blocks[g.CityId];
-        (lake.Owner, lake.Troops) = (0, 50);
-        g.Enter(0, lake.Id);
-        That(lake.Troops >= 50, "walking over the lake leaves its guard alone");
+        var tower = g.Blocks.First(b => b.Landmark);
+        var score = g.Score(0);
+        tower.Owner = 0;
+        That(g.Score(0) == score + 3 && g.Leader() == 0, "the most land wins, and a landmark counts for three");
+        g.Blocks.First(b => b.Landmark && b.Owner < 0).Owner = 1;
+        foreach (var b in g.Blocks.Where(b => b.Owner >= 0 && !b.Landmark && b.Home < 0)) b.Owner = -1;
+        That(g.Score(0) == g.Score(1) && g.Leader() < 0, "as much land for both is a draw");
         Run(g, 1000);
-        That(g.Over && !g.Drop(0, .5f), "nothing moves once time is up");
+        That(g.Over && !g.Leave(0, .5f), "nothing moves once time is up");
 
         // Two against two.
         g = new Battle(new Battle.Rules(), Load(path), 2, 2, new Random(1));
@@ -254,6 +273,19 @@ static class Rounds
         That(spot.Owner == 0 && taps is > 20 and < 40, $"once they are beaten, the tile falls in {taps} taps");
         var day = Battle.Rules.HalfDay();
         That(day.Length * day.Pace == 12 * 3600 && day.Speed / day.Pace < 1.5f, "a long battle takes twelve hours, at walking speed");
+        // Troops dropped at a landmark.
+        g = new Battle(Battle.Rules.HalfDay(), Load(path), 2, 2, new Random(1));
+        foreach (var k in g.Commanders) k.ByHand = true;
+        Run(g, 74);
+        var early = g.Drop;
+        Run(g, 2);
+        var where = g.Drop;
+        That(early < 0 && where >= 0 && g.Blocks[where].Landmark && !g.Take(0), "after an hour troops are dropped at a landmark, out of reach from afar");
+        (g.Commanders[0].At, g.Commanders[2].At) = (where, where);
+        That(!g.Take(0), "not while a rival army stands there");
+        g.Commanders[2].At = g.Blocks.First(b => b.Home == 1).Id;
+        var had = g.Commanders[0].Army;
+        That(g.Take(0) && g.Commanders[0].Army == had + 200 && !g.Take(0) && g.Drop < 0, "the first to get there takes them");
         // Friends: the host picked the homes, even right next to each other.
         var chosen = new[] { spot.Id, spot.Next.First(i => !g.Blocks[i].City) };
         g = new Battle(Battle.Rules.Lasting(3), Load(path), chosen, new[] { 0, 1, 1 }, new Random(2));

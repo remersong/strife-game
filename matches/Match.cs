@@ -95,7 +95,7 @@ namespace Strife.Matches
         {
             if (!Hosts(who) || lasts is not (3 or 6 or 12) || Enumerable.Range(0, Teams).Any(t => seats.All(s => s.team != t))) return false;
             var blocks = Board.Blocks();
-            if (homes?.Length != Teams || homes.Distinct().Count() != Teams || homes.Any(h => h < 0 || h >= blocks.Length || blocks[h].City)) return false;
+            if (homes?.Length != Teams || homes.Distinct().Count() != Teams || homes.Any(h => h < 0 || h >= blocks.Length || blocks[h].Landmark)) return false;
             hours = lasts;
             battle = new Battle(Battle.Rules.Lasting(hours), blocks, homes, seats.Select(s => s.team).ToArray(), new Random());
             for (var i = 0; i < seats.Count; i++) battle.Commanders[i].Name = seats[i].name;
@@ -158,6 +158,9 @@ namespace Strife.Matches
 
         public bool Attack(Seat seat, int troops) => battle.Attack(Who(seat), troops);
 
+        /// Picks up the troops that were left at a landmark.
+        public bool Take(Seat seat) => battle.Take(Who(seat));
+
         public bool Move(Seat seat, int troops, int from) => from >= 0 && from < battle.Blocks.Length && battle.Move(Who(seat), troops, from);
 
         /// Everybody builds only on the tile they stand on.
@@ -186,8 +189,8 @@ namespace Strife.Matches
             if (!Started) return v;
             v.state = battle.See(Who(seat));
             v.ends = new DateTimeOffset(At).ToUnixTimeSeconds() + (long)(battle.Left * battle.R.Pace);
-            // What happens between others elsewhere stays unknown, except at the lake.
-            v.news = news.Where(n => n.id > since && (n.by == seat.team || n.was == seat.team || n.tile == battle.CityId))
+            // What happens between others elsewhere stays unknown, except at landmarks.
+            v.news = news.Where(n => n.id > since && (n.by == seat.team || n.was == seat.team || battle.Blocks[n.tile].Landmark))
                 .Select(n => new News { id = n.id, kind = n.kind, tile = n.tile, by = Turn(n.by), was = Turn(n.was) }).ToArray();
             return v;
         }

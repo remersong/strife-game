@@ -43,4 +43,9 @@ that(abs(mine - his) < 6 and abs(other - hers) < 6, "he sees the same fight")
 time.sleep(16)
 (hers, his), _ = look(ada)
 that(his == 0 and 290 < hers < 310, f"she overpowers him with {hers:.0f} left")
+kept["state"]["drop"] = tile
+had = look(ada)[0][0]
+armies, ok = look(ada, act="take")
+that(ok and abs(armies[0] - had - 200) < 1 and kept["state"]["drop"] == -1, "she picks up the troops that were left there")
+that(not look(ada, act="take")[1], "but only once")
 that(look(ada, act="attack", troops=250)[1] and kept["state"]["tiles"][tile]["owner"] == 0, "and can go on to take the tile")

@@ -38,7 +38,7 @@ namespace Strife.Practice
         public Rival(Battle game, int who, Temper temper, Random random)
         {
             (g, this.who, team, t, this.random) = (game, who, game.Commanders[who].Team, temper, random);
-            guess = game.Blocks.Select(b => b.City ? game.R.City : b.Name != null ? game.R.Landmark : game.R.Neutral).ToArray();
+            guess = game.Blocks.Select(b => b.Troops).ToArray();
             avoid = new float[guess.Length];
             thought = (float)random.NextDouble() * 1.5f;
         }
@@ -79,10 +79,11 @@ namespace Strife.Practice
                     // Nobody heals unclaimed land, so every troop spent there counts.
                     if (here.Owner < 0) return;
                     // In a fight, the truth is plain. Back off from a losing one.
-                    if (Me.Army > here.Troops * g.Cost(here) * (1.05f - .1f * t.Nerve)) return;
+                    if (Me.Army > here.Troops * g.Cost(here, team) * (1.05f - .1f * t.Nerve)) return;
                     avoid[here.Id] = g.Time + 12;
                 }
                 if (away) return;
+                g.Take(who);
                 if (here.Owner == team) Settle(here);
                 to = Choose();
                 walked = 0;
@@ -115,10 +116,9 @@ namespace Strife.Practice
         }
 
         /// Whether to collect the troops of its own land, or leave it guarded.
-        bool Strips(Battle.Block b, float army) => !b.City && (army < 40 * U || !b.Next.Any(n => Rivals(g.Blocks[n])));
+        bool Strips(Battle.Block b, float army) => b.Linked && (army < 40 * U || !b.Next.Any(n => Rivals(g.Blocks[n])));
 
-        /// Cutting a city off from home is as good as an attack on it.
-        static float Worth((int blocks, bool city) cut) => Math.Min(cut.blocks, 12) + (cut.city ? 16 : 0);
+        static float Worth(int cut) => Math.Min(cut, 16);
 
         bool Rivals(Battle.Block b) => b.Owner >= 0 && b.Owner != team;
 
@@ -128,7 +128,6 @@ namespace Strife.Practice
             {
                 if (b.Owner == team) continue;
                 var known = g.Sees(team, b) ? b.Troops : -1f;
-                if (b.City && b.Owner < 0) known = g.R.City; // everyone knows how it starts
                 if (known >= 0) guess[b.Id] = known;
                 else if (Rivals(b)) guess[b.Id] = Math.Min(40 * U, guess[b.Id] + .3f * U);
             }
@@ -138,10 +137,9 @@ namespace Strife.Practice
         void Settle(Battle.Block b)
         {
             if (b.Rails.Count > 0) Fetch(b);
-            if (b.City && b.Troops < 80 * U && Me.Army > 15 * U) g.Drop(who, g.Left < 120 ? .9f : .75f);
             var key = b.Home < 0 && b.Next.Any(n => Rivals(g.Blocks[n])) ? Worth(g.Behind(team, b.Id)) : 0;
             if (key < 4 || b.Troops > 15 * U || b.Walls > 0) return;
-            if (Me.Army > 30 * U) g.Drop(who, .3f);
+            if (Me.Army > 30 * U) g.Leave(who, .3f);
         }
 
         bool Exposed(Battle.Block b) => b.Next.Any(n => Rivals(g.Blocks[n]));
@@ -161,14 +159,13 @@ namespace Strife.Practice
                 var exposed = Exposed(b);
                 if (g.Left > 330) Wish(3.4f * t.Mills * (exposed ? .5f : 1), Battle.Kind.Mill, b);
                 if (g.Left > 100) Wish(3 * t.Houses * (exposed ? .6f : 1) * (b.Makes >= 0 ? .8f : 1) / (1 + houses * .12f), Battle.Kind.House, b);
-                if (b.City) Wish(9 * t.Walls, Battle.Kind.Walls, b);
-                else if (exposed) Wish(t.Walls * (.35f * Worth(g.Behind(team, b.Id)) + 1.1f * b.Built.Count), Battle.Kind.Walls, b);
+                if (exposed) Wish(t.Walls * ((b.Landmark ? 1.5f * t.City : 0) + .35f * Worth(g.Behind(team, b.Id)) + 1.1f * b.Built.Count), Battle.Kind.Walls, b);
             }
             foreach (var goal in g.Blocks.Where(b => b.Owner >= 0 && g.Walled(b, team)))
             {
                 var near = g.Around(goal.Id, g.R.MortarReach).Select(i => g.Blocks[i]).Where(b => b.Owner == team && b.Linked).ToArray();
                 if (near.Any(b => b.Built.Contains(Battle.Kind.Mortar))) continue;
-                foreach (var b in near) Wish(t.Mortars * (goal.City ? 11 : .4f * Worth(g.Behind(goal.Owner, goal.Id))) * (Exposed(b) ? .8f : 1), Battle.Kind.Mortar, b);
+                foreach (var b in near) Wish(t.Mortars * ((goal.Landmark ? 2 * t.City : 0) + .4f * Worth(g.Behind(goal.Owner, goal.Id))) * (Exposed(b) ? .8f : 1), Battle.Kind.Mortar, b);
             }
             // Things are built where one stands. What is wanted elsewhere waits for a visit.
             var reach = wishes.Where(w => w.at.Id == Me.At).ToList();
@@ -179,12 +176,12 @@ namespace Strife.Practice
                 return;
             }
             var top = wishes.OrderByDescending(w => w.worth).First();
-            var price = g.Price(top.kind, top.at);
+            var price = g.PriceAt(top.kind, top.at);
             if (g.Build(team, top.at, top.kind)) return;
             // Meanwhile, spend only what the best plan is not waiting for.
             foreach (var w in wishes.OrderByDescending(w => w.worth).Where(w => w.worth > top.worth * .3f))
             {
-                var other = g.Price(w.kind, w.at);
+                var other = g.PriceAt(w.kind, w.at);
                 if (Enumerable.Range(0, 4).All(k => other[k] == 0 || g.Stock[team][k] - other[k] >= price[k]) && g.Build(team, w.at, w.kind)) return;
             }
             if (top.worth <= 8) Join();
@@ -202,7 +199,7 @@ namespace Strife.Practice
         /// Brings troops over from the other stops.
         void Fetch(Battle.Block here)
         {
-            foreach (var b in g.Stops(here.Id).Select(i => g.Blocks[i]).Where(b => !b.City).OrderByDescending(b => b.Troops))
+            foreach (var b in g.Stops(here.Id).Select(i => g.Blocks[i]).Where(b => b.Linked).OrderByDescending(b => b.Troops))
             {
                 var n = (int)Math.Min(b.Troops - (Exposed(b) ? 15 * U : g.R.Keep), g.R.ArmyMost * .8f - Me.Army);
                 if (n >= 5 * U) g.Move(who, n, b.Id);
@@ -222,7 +219,7 @@ namespace Strife.Practice
             (time[at], army[at]) = (0, Me.Army);
             var best = (score: 0f, step: -1, goal: -1);
             var friends = g.Commanders.Where(c => c != Me && c.Team == team).ToArray();
-            var cityCut = g.Blocks[g.CityId].Owner == team && !g.Blocks[g.CityId].Linked;
+            var cut = g.Blocks.Any(b => b.Owner == team && !b.Linked);
             while (open.Count > 0)
             {
                 var i = -1;
@@ -246,15 +243,14 @@ namespace Strife.Practice
                         left += got;
                         value += got * .13f / U;
                         // Rescue land under attack, and stand by the city at the end.
-                        if (g.Fighting(b)) value += (b.City ? 40 : 3) * (left > 10 * U ? 1 : 0);
-                        if (b.City && g.Left < 110) value += left > 20 * U ? 25 : 0;
+                        if (g.Fighting(b)) value += (b.Landmark ? 6 : 3) * (left > 10 * U ? 1 : 0);
                     }
                     else if (b.Home >= 0 || g.Walled(b, team)) continue;
                     else
                     {
                         if (g.Time < avoid[k]) continue;
-                        var cost = guess[k] * g.Cost(b);
-                        var need = cost * (b.City ? 1.15f : 1.1f) / t.Nerve + g.R.Keep;
+                        var cost = guess[k] * g.Cost(b, team);
+                        var need = cost * 1.1f / t.Nerve + g.R.Keep;
                         if (left < 1)
                         {
                             // Without troops, it can slip through anyone's land, but only to get home.
@@ -270,7 +266,7 @@ namespace Strife.Practice
                             // Too few to take it. On unclaimed land they still bring it nearer.
                             if (b.Owner >= 0 || left < 5 * U) continue;
                             when += left / g.R.Fight;
-                            value += (b.City ? 45 * t.City : 2) * .7f * left / need;
+                            value += (b.Landmark ? 5 * t.City : 2) * .7f * left / need;
                             if (when >= time[k]) continue;
                             (time[k], army[k], worth[k], first[k]) = (when, 0, value, i == at ? k : first[i]);
                             open.Add(k);
@@ -278,19 +274,19 @@ namespace Strife.Practice
                         }
                         when += cost / g.R.Fight;
                         left -= cost + g.R.Keep;
-                        if (b.City) value += 45 * t.City * (g.Left < 200 ? 2 : 1);
-                        else
                         {
-                            value += b.Name != null ? 3.2f : 1.5f * t.Greed;
+                            value += b.Landmark ? 5.5f * t.City : 1.5f * t.Greed;
                             if (b.Makes >= 0) value += 1.2f + .3f / (.08f + g.Income(team, b.Makes));
                             if (Rivals(b)) value += b.Built.Count * .8f;
-                            // Mend the road to its own city first of all.
-                            if (cityCut && b.Next.Any(x => g.Blocks[x].Owner == team && g.Blocks[x].Linked)) value += 6 * t.City;
+                            // Mend the way to what was cut off, and to the troops waiting there.
+                            if (cut && b.Next.Any(x => g.Blocks[x].Owner == team && g.Blocks[x].Linked))
+                                value += Math.Min(8, b.Next.Select(x => g.Blocks[x]).Where(x => x.Owner == team && !x.Linked).Sum(x => 1.5f * g.Counts(x) + x.Troops * .1f / U));
                             // One is enough for most land.
                             if (friends.Any(f => f.Goal == k || f.At == k)) value -= .8f;
                             if (Rivals(b)) value += t.Spite * .8f + t.Cutting * .9f * Worth(g.Behind(b.Owner, k));
                         }
                     }
+                    if (k == g.Drop) (left, value) = (Math.Min(g.R.ArmyMost, left + g.R.DropTroops), value + 3);
                     if (when >= time[k]) continue;
                     (time[k], army[k], worth[k], first[k]) = (when, left, value, i == at ? k : first[i]);
                     open.Add(k);

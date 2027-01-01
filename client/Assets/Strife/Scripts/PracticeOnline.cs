@@ -30,7 +30,7 @@ namespace Strife
             var c = Sheet(Matches.In ? 398 : 338);
             Title(c, "Strife", 40);
             leaving = false;
-            Flat.Write(c, 24, 74, -24, 46, 18, Flat.Soft, false, TextAnchor.MiddleCenter).text = "Take the neighborhood together,\nand hold the lake at the end.";
+            Flat.Write(c, 24, 74, -24, 46, 18, Flat.Soft, false, TextAnchor.MiddleCenter).text = "Take the neighborhood together,\nand hold the most land at the end.";
             Flat.Button(Paper.At(c, 20, 136, -20, 56), Matches.In ? "Back to your match" : "Play with friends", Flat.Main, () => Choose(Mode.Friends), 21);
             Flat.Button(Paper.At(c, 20, 204, -20, 48), "Play against computers", Flat.Plain, () => Choose(Mode.Computers));
             Flat.Button(Paper.At(c, 20, 264, -20, 48), "Open-world version", Flat.Plain, () => Open(false));
@@ -251,7 +251,7 @@ namespace Strife
         public void Pick(int tile)
         {
             if (tile < 0) return;
-            if (Battle.Blocks[tile].City) pickTitle.text = "Nobody starts on the lake.\nIt's the prize";
+            if (Battle.Blocks[tile].Landmark) pickTitle.text = "Nobody starts on a landmark.\nThose have to be taken";
             else if (homes[1 - turn] == tile) pickTitle.text = $"The {TeamNames[1 - turn]} start there";
             else
             {
@@ -270,7 +270,7 @@ namespace Strife
             for (var i = 0; i < 2; i++)
             {
                 // Streets are not straight, and people walk about 80 meters a minute.
-                sides[i].more.text = homes[i] < 0 ? "not picked yet" : $"{Mathf.Max(1, Mathf.RoundToInt(Battle.Distance(Battle.Blocks[homes[i]], Battle.Blocks[Battle.CityId]) * 1.3f / 80))} min walk to the lake";
+                sides[i].more.text = homes[i] < 0 ? "not picked yet" : !ready ? "picked" : $"{Mathf.Max(1, Mathf.RoundToInt(Battle.Distance(Battle.Blocks[homes[0]], Battle.Blocks[homes[1]]) * 1.3f / 80))} min walk apart";
                 Color32 color = TeamColors[i];
                 color.a = (byte)(i == turn ? 255 : 120);
                 sides[i].back.color = color;
@@ -359,7 +359,7 @@ namespace Strife
             var home = Battle.Blocks.First(b => b.Home == Me);
             var c = Sheet(262);
             Flat.Write(c, 16, 20, -16, 34, 25, Flat.Ink, true, TextAnchor.MiddleCenter).text = $"You're with the {TeamNames[view.side]}";
-            Flat.Write(c, 20, 66, -20, 96, 18, Flat.Soft, false, TextAnchor.MiddleCenter).text = $"{Mathf.FloorToInt(home.Troops)} troops wait at your home.\nWalk there to pick some up, and\nhold the lake when time is up.";
+            Flat.Write(c, 20, 66, -20, 96, 18, Flat.Soft, false, TextAnchor.MiddleCenter).text = $"{Mathf.FloorToInt(home.Troops)} troops wait at your home.\nWalk there to pick some up, and\nhold the most land when time is up.";
             Flat.Button(Paper.At(c, 20, 182, -20, 56), "See the map", Flat.Main, () =>
             {
                 PlayerPrefs.SetInt("match.met", 1);
@@ -478,6 +478,7 @@ namespace Strife
                 {
                     if (a.at != at) continue;
                     if (a.act == "attack") Battle.Attack(Me, a.troops);
+                    else if (a.act == "take") Battle.Take(Me);
                     else if (a.act == "move") Battle.Move(Me, a.troops, a.tile);
                 }
             }

@@ -17,16 +17,16 @@ namespace Strife.Practice
 
             /// The same battle over half a day, where everyone moves at walking speed.
             /// What slows it down is troops. An hour is 75 of these seconds, in which a
-            /// home raises 600. Unclaimed land takes 200 with those left to hold it, and
-            /// taking that from them costs another team as many again. Teams meet about
-            /// five hours in. Armies that meet lose five troops a second in real time.
+            /// home raises 750. Unclaimed land takes 200 with those left to hold it, and 7%
+            /// more for each tile a team has taken, so that the biggest team doesn't run
+            /// away with it. Teams meet five to six hours in. Armies that meet lose five troops a second in real time.
             public static Rules HalfDay() => Lasting(12);
             /// A shorter one is the same battle, only faster, but for walking and for armies that meet.
-            public static Rules Lasting(float hours) => new() { Pace = 4 * hours, Fight = 20 * hours, Speed = 62, Hit = 9, Shelter = 3,
-                Neutral = 150, Landmark = 500, City = 2000, StartArmy = 400, HomeTroops = 200, ArmyMost = 1000, Keep = 50,
-                HomeGrows = 8, BlockGrows = .2f, LandmarkGrows = .4f, CityGrows = 2, HouseGrows = 1,
-                BlockCap = 300, LandmarkCap = 600, HomeCap = 2400, CityCap = 4000, HouseRoom = 300, Withers = 4, CityWithers = 33,
-                Makes = .14f, HomeMakes = .035f, CityMakes = .07f };
+            public static Rules Lasting(float hours) => new() { Pace = 4 * hours, Fight = 20 * hours, Speed = 62, Hit = 9, Shelter = 2, Tire = .07f,
+                Neutral = 150, Landmark = 500, City = 500, StartArmy = 400, HomeTroops = 200, ArmyMost = 1000, Keep = 50,
+                HomeGrows = 10, BlockGrows = .1f, LandmarkGrows = .4f, CityGrows = .4f, HouseGrows = 1,
+                BlockCap = 300, LandmarkCap = 1000, HomeCap = 2400, CityCap = 1000, HouseRoom = 300, CutLasts = 100, DropEvery = 75, DropTroops = 200,
+                Makes = .14f, HomeMakes = .035f, CityMakes = 0 };
 
             public int Hit = 1; // troops that go in with each tap
             public float Scale => BlockCap / 25; // how big the numbers are, for the computers' judgement
@@ -36,7 +36,11 @@ namespace Strife.Practice
             public float BlockCap = 25, LandmarkCap = 60, HomeCap = 150, CityCap = 180;
             public float Fight = 7; // troops each side loses a second
             public float Shelter = 2; // troops it takes to beat one on land connected to its home
-            public float Withers = .35f, CityWithers = 1.5f; // troops lost by land cut off from home
+            public float Tire; // how much more troops all land takes for each tile a team has besides its home, landmarks counting for more
+            public float CutLasts = 60; // how long land stays a team's once cut off from home
+            public int LandmarkCounts = 3; // tiles that a landmark counts for in the end
+            public float DropEvery, DropTroops; // troops left at a landmark now and then, for whoever gets there first
+            public float Better = 1.5f, BetterTimes = 2; // what an upgrade costs, next to the building, and how much more that does; no cost means there are none
             public float Keep = 3; // left behind in each block walked through
             // Building. Some tiles make a resource; everything costs two or three kinds.
             public int Sites = 8, ScarceSites = 6; // tiles that make each kind, and the scarce one
@@ -59,6 +63,7 @@ namespace Strife.Practice
             public int Id, Owner = -1, Home = -1; // teams, or -1
             public int Makes = -1; // one of Goods, or -1. Most land makes nothing; homes and the city make every kind
             public readonly List<Kind> Built = new();
+            public readonly List<Kind> Better = new(); // those of them that are upgraded
             public float Walls; // how much is left standing; 0 is none
             public readonly List<int> Rails = new(); // blocks next door it is joined to by rail
             public bool Severed; // losing it last time cut a rail
@@ -66,6 +71,8 @@ namespace Strife.Practice
             public float HitAt = -99;
             public string Name;
             public bool City, Linked;
+            public bool Landmark => City || Name != null; // raises more, and counts for more
+            public float CutAt = -1; // since when it is cut off from home
             public float X, Y, Troops; // meters
             public int[] Next;
             public float FoughtAt = -99, ChangedAt = -99;
@@ -83,7 +90,7 @@ namespace Strife.Practice
             public bool ByHand; // attacks and moves troops only when told to
         }
 
-        public enum News { Took, Lost, Withered, Beaten, Built, Breached }
+        public enum News { Took, Lost, Withered, Beaten, Built, Breached, Dropped }
 
         public readonly Rules R;
         public readonly Block[] Blocks;
@@ -91,6 +98,9 @@ namespace Strife.Practice
         public readonly float[][] Stock; // what each team has of each resource
         public int Teams => Stock.Length;
         public readonly int CityId;
+        public bool Told; // whether a server says what happens, so nothing is made up here
+        public int Drop { get; private set; } = -1; // the landmark where troops lie ready, or -1
+        float dropNext;
         public float Time { get; private set; }
         public bool Over => Time >= R.Length;
         public float Left => Math.Max(0, R.Length - Time);
@@ -203,8 +213,19 @@ namespace Strife.Practice
         public float[] Price(Kind kind, Block b) => kind switch
         {
             Kind.House => R.House, Kind.Mortar => R.Mortar, Kind.Mill => R.Mill, Kind.Rail => R.Rail,
-            _ => b.City || b.Name != null ? R.TowerWalls : R.Walls,
+            _ => b.Landmark ? R.TowerWalls : R.Walls,
         };
+        /// What building it there costs, or upgrading it if that is what would happen.
+        public float[] PriceAt(Kind kind, Block b)
+        {
+            var price = Price(kind, b);
+            return Upgrades(b, kind) ? price.Select(p => (float)Math.Round(p * R.Better * b.Built.Count(k => k == kind))).ToArray() : price;
+        }
+
+        /// Whether the next thing to do with a kind of building is to make it better.
+        /// Houses come first as long as there is room for another.
+        public bool Upgrades(Block b, Kind kind) => R.Better > 0 && b.Built.Contains(kind) && !b.Better.Contains(kind) && (kind != Kind.House || b.Built.Count >= R.Slots);
+        float Times(Block b, Kind kind) => b.Better.Contains(kind) ? R.BetterTimes : 1;
         public bool Affords(int team, float[] price, int times = 1) => Enumerable.Range(0, 4).All(k => Stock[team][k] >= price[k] * times);
 
         /// Why something cannot be built there, whatever it costs, or null.
@@ -217,22 +238,28 @@ namespace Strife.Practice
             if (kind == Kind.Rail) return null;
             if (kind == Kind.Walls && b.Home >= 0) return "Nobody can take your home anyway";
             if (kind == Kind.Mill && b.Makes < 0) return "Mills go where there is a resource";
+            if (kind == Kind.Walls && MortarOn(b) != null) return "A rival mortar is too close for walls";
+            if (Upgrades(b, kind)) return null;
+            if (b.Better.Contains(kind)) return "As good as it gets";
             if (kind != Kind.House && b.Built.Contains(kind)) return "Already built here";
             return b.Built.Count >= R.Slots ? "No room: a tile fits two buildings" : null;
         }
 
+        /// A rival's mortar that reaches a block, if there is one.
+        public Block MortarOn(Block b) => Around(b.Id, R.MortarReach).Select(i => Blocks[i]).FirstOrDefault(x => x.Owner >= 0 && x.Owner != b.Owner && x.Linked && x.Built.Contains(Kind.Mortar));
+
         public bool Build(int team, Block b, Kind kind)
         {
-            var price = Price(kind, b);
+            var price = PriceAt(kind, b);
             if (kind == Kind.Rail || Hinders(team, b, kind) != null || !Affords(team, price)) return false;
             for (var k = 0; k < 4; k++) Stock[team][k] -= price[k];
-            b.Built.Add(kind);
+            (Upgrades(b, kind) ? b.Better : b.Built).Add(kind);
             if (kind == Kind.Walls) b.Walls = Stands(b);
             Happened(News.Built, b, team, team);
             return true;
         }
 
-        public float Stands(Block b) => b.City || b.Name != null ? R.TowerWallStands : R.WallStands;
+        public float Stands(Block b) => (b.Landmark ? R.TowerWallStands : R.WallStands) * Times(b, Kind.Walls);
 
         /// The shortest way from one block to another over a team's own land.
         public List<int> Route(int team, int from, int to)
@@ -293,19 +320,22 @@ namespace Strife.Practice
         }
 
         /// What a team gains of one kind each second.
-        public float Income(int team, int kind) => R.HomeMakes + (Blocks[CityId].Owner == team && Blocks[CityId].Linked ? R.CityMakes : 0) + Blocks.Where(b => b.Owner == team && b.Linked && b.Makes == kind).Sum(b => R.Makes * (b.Built.Contains(Kind.Mill) ? R.MillTimes : 1));
+        public float Income(int team, int kind) => R.HomeMakes + (Blocks[CityId].Owner == team && Blocks[CityId].Linked ? R.CityMakes : 0) + Blocks.Where(b => b.Owner == team && b.Linked && b.Makes == kind).Sum(Yield);
+        /// What a block with a resource makes each second, as long as it isn't cut off.
+        public float Yield(Block b) => R.Makes * (b.Built.Contains(Kind.Mill) ? R.MillTimes * Times(b, Kind.Mill) : 1);
 
         /// Troops a block raises each second, and the most it can raise.
         public (float grows, float most) Growth(Block b)
         {
             var (grows, cap) = b.City ? (R.CityGrows, R.CityCap) : b.Home >= 0 ? (R.HomeGrows, R.HomeCap) : b.Name != null ? (R.LandmarkGrows, R.LandmarkCap) : (R.BlockGrows, R.BlockCap);
-            var houses = b.Built.Count(k => k == Kind.House);
+            var houses = b.Built.Count(k => k == Kind.House) * Times(b, Kind.House);
             return (grows + R.HouseGrows * houses, cap + R.HouseRoom * houses);
         }
 
         void Raze(Block b)
         {
             b.Built.Clear();
+            b.Better.Clear();
             (b.Walls, b.Aim, b.Severed) = (0, -1, b.Rails.Count > 0);
             foreach (var n in b.Rails) Blocks[n].Rails.Remove(b.Id);
             b.Rails.Clear();
@@ -322,12 +352,13 @@ namespace Strife.Practice
                 if (b.Owner < 0 || !b.Linked) continue;
                 if (!b.Built.Contains(Kind.Mortar)) continue;
                 // Fires at the weakest walls in reach.
-                var at = Around(b.Id, R.MortarReach).Select(i => Blocks[i]).Where(x => x.Owner >= 0 && Walled(x, b.Owner)).OrderBy(x => x.Walls - (x.City ? 1000 : 0)).FirstOrDefault();
+                var at = Around(b.Id, R.MortarReach).Select(i => Blocks[i]).Where(x => x.Owner >= 0 && Walled(x, b.Owner)).OrderBy(x => x.Walls).FirstOrDefault();
                 if (at == null) continue;
                 (b.Aim, at.HitAt) = (at.Id, Time);
-                if ((at.Walls -= R.MortarHits * dt) > 0) continue;
+                if ((at.Walls -= R.MortarHits * Times(b, Kind.Mortar) * dt) > 0) continue;
                 at.Walls = 0;
                 at.Built.Remove(Kind.Walls);
+                at.Better.Remove(Kind.Walls);
                 Happened(News.Breached, at, b.Owner, at.Owner);
             }
         }
@@ -357,7 +388,7 @@ namespace Strife.Practice
         {
             if (troops <= 0 || !CanAttack(who)) return false;
             var (c, b) = (Commanders[who], Blocks[Commanders[who].At]);
-            var cost = Cost(b);
+            var cost = Cost(b, c.Team);
             var lost = Math.Min(b.Troops, Math.Min(troops, c.Army - 1) / cost);
             b.FoughtAt = Time;
             c.Army -= lost * cost;
@@ -366,7 +397,7 @@ namespace Strife.Practice
             var was = b.Owner;
             var stay = Math.Min(R.Keep, c.Army);
             c.Army -= stay;
-            (b.Owner, b.Troops, b.ChangedAt, b.FoughtAt) = (c.Team, stay, Time, -99); // it is over, so building can begin
+            (b.Owner, b.Troops, b.ChangedAt, b.FoughtAt, b.CutAt) = (c.Team, stay, Time, -99, -1); // it is over, so building can begin
             Raze(b);
             Relink();
             Happened(was >= 0 ? News.Lost : News.Took, b, c.Team, was);
@@ -374,14 +405,15 @@ namespace Strife.Practice
         }
 
         /// Moves troops to the army from the block underfoot, or from another one on
-        /// its rail; the other way if negative. One always stays.
+        /// its rail; the other way if negative. One always stays. Land cut off from home
+        /// takes troops in, but gives none out.
         public bool Move(int who, int troops, int at = -1)
         {
             var (c, here) = (Commanders[who], Blocks[Commanders[who].At]);
             if (at < 0) at = here.Id;
             if (Over || here.Owner != c.Team || at != here.Id && !Stops(here.Id).Contains(at)) return false;
             var b = Blocks[at];
-            if (troops == 0 || troops > b.Troops - 1 || -troops > c.Army || c.Army + troops > R.ArmyMost) return false;
+            if (troops == 0 || troops > 0 && !b.Linked || troops > b.Troops - 1 || -troops > c.Army || c.Army + troops > R.ArmyMost) return false;
             (c.Army, b.Troops) = (c.Army + troops, b.Troops - troops);
             return true;
         }
@@ -396,7 +428,7 @@ namespace Strife.Practice
         void PickUp(Commander c)
         {
             var b = Blocks[c.At];
-            if (b.Owner != c.Team || b.City || b.Troops <= R.Keep || Over) return; // whoever guards the city stays
+            if (b.Owner != c.Team || !b.Linked || b.Troops <= R.Keep || Over) return;
             var room = Math.Min(b.Troops - R.Keep, R.ArmyMost - c.Army);
             if (room <= 0) return;
             c.Army += room;
@@ -404,7 +436,7 @@ namespace Strife.Practice
         }
 
         /// Leaves part of the army to hold the block underfoot.
-        public bool Drop(int who, float share)
+        public bool Leave(int who, float share)
         {
             var c = Commanders[who];
             var b = Blocks[c.At];
@@ -416,13 +448,13 @@ namespace Strife.Practice
         }
 
         /// Troops an attacker loses for each defender. Everyone can see it on the board.
-        public float Cost(Block b) => b.Owner >= 0 && b.Linked ? R.Shelter : 1;
+        public float Cost(Block b, int team) => (b.Owner >= 0 && b.Linked ? R.Shelter : 1) * (1 + R.Tire * Math.Max(0, Score(team) - 1));
 
         /// Troops an army loses by taking a block.
-        public int Toll(Block b) => (int)Math.Ceiling(b.Troops * Cost(b));
+        public int Toll(Block b, int team) => (int)Math.Ceiling(b.Troops * Cost(b, team));
 
         /// Troops an army could pick up from its own block, leaving a few.
-        public int Gift(int who, Block b) => (int)Math.Max(0, Math.Min(b.Troops - R.Keep, R.ArmyMost - Commanders[who].Army));
+        public int Gift(int who, Block b) => !b.Linked ? 0 : (int)Math.Max(0, Math.Min(b.Troops - R.Keep, R.ArmyMost - Commanders[who].Army));
 
         /// Real seconds since something happened.
         public float Since(float when) => (Time - when) * R.Pace;
@@ -443,21 +475,63 @@ namespace Strife.Practice
             return b.Owner == c.Team || b.Next.Any(n => Blocks[n].Owner == c.Team) || c.At == b.Id || b.Next.Contains(c.At);
         }
 
-        public int Count(int team) => Blocks.Count(b => b.Owner == team);
-        /// Whoever holds the city wins; if nobody does, the most blocks decide.
-        public int Leader()
+        /// Seconds until cut-off land is nobody's any more.
+        public float CutLeft(Block b) => b.CutAt < 0 ? R.CutLasts : Math.Max(0, R.CutLasts - (Time - b.CutAt));
+
+        /// Whether someone could pick up the troops that were dropped here.
+        public bool CanTake(int who)
         {
-            if (Blocks[CityId].Owner >= 0) return Blocks[CityId].Owner;
-            return Enumerable.Range(0, Teams).OrderByDescending(Count).First();
+            var c = Commanders[who];
+            return !Over && Drop >= 0 && c.At == Drop && !Guarded(c) && c.Army < R.ArmyMost;
         }
 
-        /// How much a team would lose touch with if it lost a block: one for each
-        /// block, one more for each that makes something, and whether the city is among them.
-        public (int blocks, bool city) Behind(int team, int without)
+        /// Picks up dropped troops. What can't be carried is left behind for good.
+        public bool Take(int who)
+        {
+            if (!CanTake(who)) return false;
+            var c = Commanders[who];
+            c.Army = Math.Min(R.ArmyMost, c.Army + R.DropTroops);
+            (Drop, dropNext) = (-1, Time + R.DropEvery);
+            return true;
+        }
+
+        /// Leaves troops at a landmark nobody has walled in, never the same one twice in a row.
+        void DropTroops()
+        {
+            if (Told || R.DropTroops <= 0 || Time < R.DropEvery) return;
+            // Walls that went up around them would put them out of reach.
+            if (Drop >= 0 && Blocks[Drop].Walls > 0) (Drop, dropNext) = (-1, Time);
+            if (Drop >= 0 || Time < dropNext) return;
+            var fit = Blocks.Where(b => b.Landmark && b.Home < 0 && b.Walls <= 0).ToArray();
+            if (fit.Length == 0) return;
+            // Chance enough, and the same again when a kept battle goes on.
+            var b = fit[(int)((long)(Time * 7919) % fit.Length)];
+            Drop = b.Id;
+            Happened(News.Dropped, b, -1, -1);
+        }
+
+        public int Count(int team) => Blocks.Count(b => b.Owner == team);
+        /// What a block is worth in the end, in plain blocks.
+        public int Counts(Block b) => b.Landmark ? R.LandmarkCounts : 1;
+        public int Score(int team) => Blocks.Where(b => b.Owner == team).Sum(Counts);
+        /// Who has the most land, which wins it, or -1 if that is more than one.
+        public int Leader()
+        {
+            var order = Enumerable.Range(0, Teams).OrderByDescending(Score).ToArray();
+            return order.Length > 1 && Score(order[0]) == Score(order[1]) ? -1 : order[0];
+        }
+
+        /// Troops a team has on its land and with its people, and what it raises each second.
+        public (float troops, float grows) Strength(int team) =>
+            (Blocks.Where(b => b.Owner == team).Sum(b => b.Troops) + Commanders.Where(c => c.Team == team).Sum(c => c.Army),
+            Blocks.Where(b => b.Owner == team).Select(b => (b, g: Growth(b))).Where(x => x.b.Troops < x.g.most).Sum(x => x.g.grows));
+
+        /// How much a team would lose touch with if it lost a block: what that is worth
+        /// in the end, and one more for each that makes something.
+        public int Behind(int team, int without)
         {
             var linked = Reach(team, without);
-            var lost = Blocks.Where(b => b.Owner == team && b.Linked && b.Id != without && !linked.Contains(b.Id)).ToArray();
-            return (lost.Length + lost.Count(b => b.Makes >= 0), lost.Any(b => b.City));
+            return Blocks.Where(b => b.Owner == team && b.Linked && b.Id != without && !linked.Contains(b.Id)).Sum(b => Counts(b) + (b.Makes >= 0 ? 1 : 0));
         }
 
         HashSet<int> Reach(int team, int without = -1)
@@ -490,20 +564,20 @@ namespace Strife.Practice
             foreach (var b in Blocks)
             {
                 if (b.Owner < 0) continue;
-                if (b.Linked)
-                {
-                    var (grows, cap) = Growth(b);
-                    if (b.Troops < cap) b.Troops = Math.Min(cap, b.Troops + grows * dt);
-                }
-                else if (b.Walls > 0) continue; // walls hold a claim even when cut off
-                else if ((b.Troops -= (b.City ? R.CityWithers : R.Withers) * dt) <= 0)
+                // Land cut off goes on raising troops, and in the end they keep it for themselves.
+                var (grows, cap) = Growth(b);
+                if (b.Troops < cap) b.Troops = Math.Min(cap, b.Troops + grows * dt);
+                if (b.Linked) b.CutAt = -1;
+                else if (b.CutAt < 0) b.CutAt = Time;
+                else if (!Told && Time - b.CutAt > R.CutLasts)
                 {
                     var was = b.Owner;
-                    (b.Owner, b.Troops, b.ChangedAt, stale) = (-1, 1, Time, true);
+                    (b.Owner, b.ChangedAt, b.CutAt, stale) = (-1, Time, -1, true);
                     Raze(b);
                     Happened(News.Withered, b, -1, was);
                 }
             }
+            DropTroops();
             var each = R.Fight * dt;
             Meet(each);
             for (var who = 0; who < Commanders.Length; who++)

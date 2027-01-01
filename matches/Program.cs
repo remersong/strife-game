@@ -63,6 +63,7 @@ app.MapPost("/play", (Job job) =>
         {
             null or "" => true,
             "attack" => m.Attack(seat, ask.troops),
+            "take" => m.Take(seat),
             "move" => m.Move(seat, ask.troops, ask.tile),
             "build" => m.Build(seat, ask.kind),
             "rail" => m.Rail(seat, ask.tile),

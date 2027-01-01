@@ -19,7 +19,9 @@ fight over blocks and cities in week-long rounds. See [docs/DESIGN.md](docs/DESI
   build houses, walls, mortars, mills and rail. Attacking, moving troops and
   building are all done by hand, on the tile you stand on. Every tap of an
   attack beats some defenders for good, and troops are what limits it: a tile
-  costs about what a home raises in twenty minutes. The phone plays it against computers;
+  costs about what a home raises in fifteen minutes, and more the more land a team
+  has. The most land at the end wins, landmarks counting for three. Land cut off
+  from home keeps its troops to itself, and after a while it is nobody's. The phone plays it against computers;
   the match server plays it between friends, who really walk. `client/install.sh`
   puts the built app on every iPhone plugged into the Mac.
   `client/rounds.sh` checks the rules and plays

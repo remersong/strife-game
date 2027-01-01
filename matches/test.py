@@ -48,9 +48,9 @@ that(do(ada, act="team", kind=2, team=1)["ok"] and seats()[2] == ("Cy", 1), "the
 do(di, act="drop", kind=-1)
 that(len(seats()) == 3 and ask("/match", {}, di)[0] == 401, "someone leaves before the start")
 board = json.load(open(__file__.rsplit("/", 1)[0] + "/../client/Assets/Strife/Resources/practice.json"))["blocks"]
-lake = next(i for i, b in enumerate(board) if b.get("city"))
+lake = next(i for i, b in enumerate(board) if b.get("name"))
 homes = [20, 55]
-that(lake not in homes and not do(ada, act="start", homes=[lake, 55], hours=12)["ok"] and not do(ada, act="start", homes=[3, 3], hours=12)["ok"], "the lake is nobody's home, and nobody shares one")
+that(lake not in homes and not do(ada, act="start", homes=[lake, 55], hours=12)["ok"] and not do(ada, act="start", homes=[3, 3], hours=12)["ok"], "a landmark is nobody's home, and nobody shares one")
 that(not do(bo, act="start", homes=homes, hours=12)["ok"] and do(ada, act="start", homes=homes, hours=12)["ok"], "only the host can start it")
 that(ask(f"/matches/{code}/join", {"name": "Di"})[0] == 409, "nobody joins after the start")
 
@@ -95,6 +95,7 @@ while True:  # until she has had the time to walk back
 that(abs(state["tiles"][free]["troops"] - was + 50) < .1, "resting costs her nothing")
 state = do(ada, at=free, act="attack", troops=500)["view"]["state"]
 that(state["tiles"][free]["owner"] == 0, "and the tile falls with its last defender")
+that(not do(ada, at=free, act="take")["ok"] and state["drop"] == -1, "nothing lies ready to pick up in the first hour")
 that(do(ada, at=free, act="move", troops=-5, tile=free)["ok"], "she leaves troops")
 that(not do(ada, at=free, act="move", troops=9999, tile=free)["ok"], "but can't grab what isn't there")
 that(any(n["tile"] == free and n["by"] == 0 for n in do(ada)["view"]["news"]), "her team hears of it")
